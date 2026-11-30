@@ -65,6 +65,16 @@ function toDetailsForm(e: any) {
 
 const INPUT_CLASS = 'w-full rounded-lg border border-bb-border px-4 py-2.5 text-sm';
 
+const ACTION_CONFIRMATIONS: Record<string, string> = {
+  publish: 'Publish this event? It will become visible to the public.',
+  unpublish: 'Unpublish this event? It will be hidden until published again.',
+  'pause-sales': 'Pause ticket sales for this event?',
+  'resume-sales': 'Resume ticket sales for this event?',
+  cancel: 'Cancel this event? Customers will see it as cancelled and ticket sales will stop.',
+  complete: 'Mark this event as complete? This closes the event and cannot be easily undone.',
+  duplicate: 'Create a duplicate of this event as a new draft?',
+};
+
 export default function AdminEventDetailPage() {
   const { token } = useAuth();
   const router = useRouter();
@@ -103,6 +113,7 @@ export default function AdminEventDetailPage() {
   async function handleSaveDetails(e: React.FormEvent) {
     e.preventDefault();
     if (!token || !form) return;
+    if (!confirm('Save changes to this event? Updates are visible to the public if the event is published.')) return;
     setSavingDetails(true);
     setError('');
     setDetailsMessage('');
@@ -131,11 +142,14 @@ export default function AdminEventDetailPage() {
 
   async function handleAction(action: string) {
     if (!token) return;
-    if (action === 'unpublish' && !confirm('Unpublish this event? It will be hidden until published again.')) return;
+    const confirmation = ACTION_CONFIRMATIONS[action];
+    if (confirmation && !confirm(confirmation)) return;
     let body: Record<string, any> | undefined;
     if (action === 'cancel') {
-      const reason = prompt('Cancellation reason?') || 'Cancelled by organizer';
-      body = { reason, message: `This event has been cancelled: ${reason}` };
+      const reason = prompt('Cancellation reason?');
+      if (reason === null) return;
+      const finalReason = reason.trim() || 'Cancelled by organizer';
+      body = { reason: finalReason, message: `This event has been cancelled: ${finalReason}` };
     }
     setSaving(true);
     setError('');
@@ -150,7 +164,7 @@ export default function AdminEventDetailPage() {
   }
 
   async function handleDeleteEvent() {
-    if (!token || !confirm('Delete this unpublished event permanently?')) return;
+    if (!token || !confirm('Delete this event permanently? This cannot be undone.')) return;
     setSaving(true);
     setError('');
     try {
@@ -172,6 +186,10 @@ export default function AdminEventDetailPage() {
   async function handleImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file || !token) return;
+    if (!confirm('Replace the hero image for this event?')) {
+      e.target.value = '';
+      return;
+    }
     setUploadingImage(true);
     setError('');
     try {
@@ -188,7 +206,7 @@ export default function AdminEventDetailPage() {
 
   async function handleAddTier(e: React.FormEvent) {
     e.preventDefault();
-    if (!token) return;
+    if (!token || !confirm(`Add ticket type "${tierForm.name}"?`)) return;
     try {
       await adminCreateTicketTier(
         params.id,
@@ -217,7 +235,7 @@ export default function AdminEventDetailPage() {
   }
 
   async function handleSaveTier(tierId: string) {
-    if (!token) return;
+    if (!token || !confirm('Save changes to this ticket type? Price and quantity changes affect new purchases.')) return;
     try {
       await adminUpdateTicketTier(
         params.id,
@@ -250,7 +268,7 @@ export default function AdminEventDetailPage() {
   }
 
   async function toggleTierVisibility(tier: any) {
-    if (!token) return;
+    if (!token || !confirm(`${tier.visible ? 'Hide' : 'Show'} this ticket type ${tier.visible ? 'from' : 'to'} the public?`)) return;
     await adminUpdateTicketTier(params.id, tier.id, { visible: !tier.visible }, token);
     load();
   }

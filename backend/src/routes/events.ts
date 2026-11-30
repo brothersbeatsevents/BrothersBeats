@@ -53,10 +53,14 @@ router.get('/', async (req, res: Response): Promise<void> => {
 
   let events = (await db.getAll<EventEntity>('events')).filter(
     (e) => {
-      if (e.visibility !== 'PUBLIC' || e.status === 'ARCHIVED') {
+      if (
+        e.visibility !== 'PUBLIC' ||
+        e.status === 'DRAFT' ||
+        e.status === 'CANCELLED' ||
+        e.status === 'ARCHIVED'
+      ) {
         return false;
       }
-      if (e.status === 'CANCELLED') return showPast;
       const isPast = new Date(e.endDateTime).getTime() < now;
       return showPast ? isPast : !isPast;
     },
