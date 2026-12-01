@@ -97,10 +97,10 @@ Globals:
         COGNITO_ADMIN_GROUP_NAME: ADMIN
         COGNITO_SUPER_ADMIN_GROUP_NAME: SUPER_ADMIN
         COGNITO_CUSTOMER_GROUP_NAME: CUSTOMER
-        # STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET intentionally absent — fetched
-        # at runtime from /brothers-beats/stripe-secret-key[-prod] and
-        # /brothers-beats/stripe-webhook-secret[-prod] SSM SecureStrings via the
-        # Parameters & Secrets Lambda Extension (see services/stripe.ts).
+        # STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / TICKET_SIGNING_SECRET
+        # intentionally absent — fetched at runtime from SSM SecureStrings via the
+        # Parameters & Secrets Lambda Extension (see services/stripe.ts and services/tickets.ts).
+        # Ticket signing secret path: /brothers-beats/${Environment}/ticket-signing-secret
 
 # ─────────────────────────────────────────────
 # Resources
@@ -192,7 +192,7 @@ Resources:
         - Key: Environment
           Value: !Ref Environment
 
-  # ── S3 Media Bucket Policy (public read) ──
+  # ── S3 Media Bucket Policy (public read for public media prefixes only; tickets/* stays private) ──
   MediaBucketPolicy:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -200,11 +200,26 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
-          - Sid: PublicReadGetObject
+          - Sid: PublicReadPublicMediaOnly
             Effect: Allow
             Principal: '*'
             Action: s3:GetObject
-            Resource: !Sub '${MediaBucket.Arn}/*'
+            Resource:
+              - !Sub '${MediaBucket.Arn}/events/*'
+              - !Sub '${MediaBucket.Arn}/campaigns/*'
+              - !Sub '${MediaBucket.Arn}/general/*'
+              - !Sub '${MediaBucket.Arn}/gallery/*'
+              - !Sub '${MediaBucket.Arn}/sponsors/*'
+              - !Sub '${MediaBucket.Arn}/avatars/*'
+              - !Sub '${MediaBucket.Arn}/uploads/*'
+          - Sid: DenyExternalPublicReadTickets
+            Effect: Deny
+            Principal: '*'
+            Action: s3:GetObject
+            Resource: !Sub '${MediaBucket.Arn}/tickets/*'
+            Condition:
+              StringNotEquals:
+                aws:PrincipalAccount: !Ref 'AWS::AccountId'
 
   # ── Cognito User Pool ──
   CognitoUserPool:
@@ -295,13 +310,25 @@ Resources:
       AllowedOAuthScopes: [openid, email, profile]
       AllowedOAuthFlowsUserPoolClient: true
       CallbackURLs: !If
-        - HasExtraCallbackUrls
-        - !Split [',', !Sub '${FrontendUrl}/auth/callback,${ExtraCallbackUrls},http://localhost:3000/auth/callback']
-        - [!Sub '${FrontendUrl}/auth/callback', 'http://localhost:3000/auth/callback']
+        - IsProd
+        - !If
+          - HasExtraCallbackUrls
+          - !Split [',', !Sub '${FrontendUrl}/auth/callback,${ExtraCallbackUrls}']
+          - [!Sub '${FrontendUrl}/auth/callback']
+        - !If
+          - HasExtraCallbackUrls
+          - !Split [',', !Sub '${FrontendUrl}/auth/callback,${ExtraCallbackUrls},http://localhost:3000/auth/callback']
+          - [!Sub '${FrontendUrl}/auth/callback', 'http://localhost:3000/auth/callback']
       LogoutURLs: !If
-        - HasExtraCorsOrigins
-        - !Split [',', !Sub '${FrontendUrl},${ExtraCorsOrigins},http://localhost:3000']
-        - [!Ref FrontendUrl, 'http://localhost:3000']
+        - IsProd
+        - !If
+          - HasExtraCorsOrigins
+          - !Split [',', !Sub '${FrontendUrl},${ExtraCorsOrigins}']
+          - [!Ref FrontendUrl]
+        - !If
+          - HasExtraCorsOrigins
+          - !Split [',', !Sub '${FrontendUrl},${ExtraCorsOrigins},http://localhost:3000']
+          - [!Ref FrontendUrl, 'http://localhost:3000']
       AccessTokenValidity: 1
       IdTokenValidity: 1
       RefreshTokenValidity: 30

@@ -9,6 +9,7 @@ import { db } from '../../store';
 import { AuthRequest, authenticate, requireAdmin } from '../../middleware/auth';
 import { auditLog } from '../../middleware/audit';
 import { EventServiceEnquiryEntity, EventServiceEnquiryStatus } from '../../types';
+import { escapeCsvCell } from '../../services/csv';
 
 const router = Router();
 router.use(authenticate, requireAdmin);
@@ -49,13 +50,12 @@ router.get('/export', async (req: AuthRequest, res: Response): Promise<void> => 
   items.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
   const header = ['Date', 'Type', 'Status', 'Full name', 'Email', 'Phone', 'Preferred date', 'Venue/city', 'Guests', 'Budget', 'Message'];
-  const escape = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const rows = items.map((e) =>
     [e.created_at, e.eventServiceType, e.status, e.fullName, e.email, e.phone, e.preferredDate, e.venueOrCity, e.estimatedGuestCount, e.budgetRange, e.message]
-      .map(escape)
+      .map(escapeCsvCell)
       .join(','),
   );
-  const csv = [header.map(escape).join(','), ...rows].join('\n');
+  const csv = [header.map(escapeCsvCell).join(','), ...rows].join('\n');
 
   auditLog(req.user!.id, 'EXPORT_SERVICE_ENQUIRIES', 'EVENT_SERVICE_ENQUIRY', '*', {
     actorRole: req.user!.role as any,

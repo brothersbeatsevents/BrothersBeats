@@ -59,17 +59,38 @@ test('Google authorization uses the custom domain and returns to the requesting 
   }
 });
 
-test('authorization-code exchange uses the custom token endpoint and preserves the callback URI', async () => {
+test('Google authorization forwards OAuth state and PKCE S256 challenge', async () => {
+  const response = await realFetch(
+    `${baseUrl}/auth/cognito/login?state=test-state-123&code_challenge=test-challenge-abc`,
+    { headers: { Origin: 'https://events.example.test' } },
+  );
+  assert.equal(response.status, 200);
+  const result = await response.json() as { data: { loginUrl: string; state: string } };
+  const login = new URL(result.data.loginUrl);
+  assert.equal(result.data.state, 'test-state-123');
+  assert.equal(login.searchParams.get('state'), 'test-state-123');
+  assert.equal(login.searchParams.get('code_challenge'), 'test-challenge-abc');
+  assert.equal(login.searchParams.get('code_challenge_method'), 'S256');
+});
+
+test('authorization-code exchange uses the custom token endpoint, forwards code_verifier, and rejects disallowed redirect_uri', async () => {
   const redirectUri = 'https://preview.example.test/auth/callback';
   const response = await realFetch(`${baseUrl}/auth/cognito/token`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: 'expired-test-code', redirect_uri: redirectUri }),
+    body: JSON.stringify({ code: 'expired-test-code', redirect_uri: redirectUri, code_verifier: 'pkce-verifier-xyz' }),
   });
   assert.equal(response.status, 401);
   const upstream = upstreamRequests.at(-1)!;
   assert.equal(upstream.url, `${authOrigin}/oauth2/token`);
   assert.equal(upstream.body.get('grant_type'), 'authorization_code');
   assert.equal(upstream.body.get('redirect_uri'), redirectUri);
+  assert.equal(upstream.body.get('code_verifier'), 'pkce-verifier-xyz');
+
+  const badRedirect = await realFetch(`${baseUrl}/auth/cognito/token`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: 'expired-test-code', redirect_uri: 'https://evil.example/auth/callback' }),
+  });
+  assert.equal(badRedirect.status, 400);
 });
 
 test('session refresh uses the same custom token endpoint', async () => {

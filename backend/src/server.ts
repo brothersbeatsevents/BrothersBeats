@@ -36,9 +36,12 @@ app.use(helmet());
 const allowedOrigins = new Set(
   (process.env.FRONTEND_URL || 'http://localhost:3000')
     .split(',')
-    .map((o) => o.trim()),
+    .map((o) => o.trim())
+    .filter(Boolean),
 );
-allowedOrigins.add('http://localhost:3000');
+if (process.env.NODE_ENV !== 'production') {
+  allowedOrigins.add('http://localhost:3000');
+}
 app.use(
   cors({
     origin: (origin, cb) => {

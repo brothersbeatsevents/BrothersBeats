@@ -20,6 +20,7 @@ function CallbackHandler() {
     const nextPath = getAuthReturnPath(sessionStorage.getItem(AUTH_RETURN_PATH_KEY));
     setReturnTo(nextPath);
     const code = searchParams.get('code');
+    const state = searchParams.get('state');
     const errorParam = searchParams.get('error');
     const errorDesc = searchParams.get('error_description');
 
@@ -32,7 +33,7 @@ function CallbackHandler() {
       return;
     }
 
-    handleCognitoCallback(code)
+    handleCognitoCallback(code, state)
       .then(() => {
         sessionStorage.removeItem(AUTH_RETURN_PATH_KEY);
         router.replace(nextPath);

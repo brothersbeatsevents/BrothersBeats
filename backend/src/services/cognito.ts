@@ -440,8 +440,8 @@ export async function adminInviteUser(
   email: string,
   name: string,
   groupName: string,
-) {
-  await cognitoClient.send(
+): Promise<{ username: string; sub?: string }> {
+  const result = await cognitoClient.send(
     new AdminCreateUserCommand({
       UserPoolId: USER_POOL_ID,
       Username: email,
@@ -453,5 +453,8 @@ export async function adminInviteUser(
       DesiredDeliveryMediums: ['EMAIL'],
     }),
   );
-  await addUserToGroup(email, groupName);
+  const username = result.User?.Username || email;
+  const sub = result.User?.Attributes?.find((attr) => attr.Name === 'sub')?.Value;
+  await addUserToGroup(username, groupName);
+  return { username, sub };
 }

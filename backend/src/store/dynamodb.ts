@@ -325,34 +325,90 @@ export async function atomicRateLimitIncrement(
 }
 
 // ── Atomic inventory reservation/sale guards (HIGH-3) ──
-export async function expireBookingReservation(booking: BookingEntity, items: TicketSelection[]): Promise<boolean> {
+function buildExpireTransaction(
+  booking: BookingEntity,
+  items: TicketSelection[],
+  now: string,
+  includeAllocated: boolean,
+) {
+  return [
+    {
+      Update: {
+        TableName: TABLE_NAME,
+        Key: { PK: 'ENTITY#BOOKING', SK: booking.id },
+        UpdateExpression: 'SET bookingStatus = :expired, updated_at = :now',
+        ConditionExpression: 'bookingStatus = :pending',
+        ExpressionAttributeValues: {
+          ':expired': 'EXPIRED',
+          ':pending': 'RESERVED_PENDING_PAYMENT',
+          ':now': now,
+        },
+      },
+    },
+    {
+      Update: {
+        TableName: TABLE_NAME,
+        Key: { PK: 'ENTITY#EVENT', SK: booking.eventId },
+        UpdateExpression: includeAllocated
+          ? 'SET totalTicketsReserved = totalTicketsReserved - :qty, totalTicketsAllocated = totalTicketsAllocated - :qty, updated_at = :now'
+          : 'SET totalTicketsReserved = totalTicketsReserved - :qty, updated_at = :now',
+        ConditionExpression: includeAllocated
+          ? 'totalTicketsReserved >= :qty AND totalTicketsAllocated >= :qty'
+          : 'totalTicketsReserved >= :qty',
+        ExpressionAttributeValues: { ':qty': booking.quantity, ':now': now },
+      },
+    },
+    ...items.map((item) => ({
+      Update: {
+        TableName: TABLE_NAME,
+        Key: { PK: 'ENTITY#TICKET_TIER', SK: item.ticketTierId },
+        UpdateExpression: includeAllocated
+          ? 'SET quantityReserved = quantityReserved - :qty, quantityAllocated = quantityAllocated - :qty, updated_at = :now'
+          : 'SET quantityReserved = quantityReserved - :qty, updated_at = :now',
+        ConditionExpression: includeAllocated
+          ? 'quantityReserved >= :qty AND quantityAllocated >= :qty'
+          : 'quantityReserved >= :qty',
+        ExpressionAttributeValues: { ':qty': item.quantity, ':now': now },
+      },
+    })),
+  ];
+}
+
+export async function expireBookingReservation(
+  booking: BookingEntity,
+  items: TicketSelection[],
+): Promise<boolean> {
   const now = new Date().toISOString();
   try {
-    await docClient.send(new TransactWriteCommand({
-      TransactItems: [
-        { Update: {
-          TableName: TABLE_NAME, Key: { PK: 'ENTITY#BOOKING', SK: booking.id },
-          UpdateExpression: 'SET bookingStatus = :expired, updated_at = :now',
-          ConditionExpression: 'bookingStatus = :pending',
-          ExpressionAttributeValues: { ':expired': 'EXPIRED', ':pending': 'RESERVED_PENDING_PAYMENT', ':now': now },
-        } },
-        { Update: {
-          TableName: TABLE_NAME, Key: { PK: 'ENTITY#EVENT', SK: booking.eventId },
-          UpdateExpression: 'SET totalTicketsReserved = totalTicketsReserved - :qty, updated_at = :now',
-          ConditionExpression: 'totalTicketsReserved >= :qty',
-          ExpressionAttributeValues: { ':qty': booking.quantity, ':now': now },
-        } },
-        ...items.map((item) => ({ Update: {
-          TableName: TABLE_NAME, Key: { PK: 'ENTITY#TICKET_TIER', SK: item.ticketTierId },
-          UpdateExpression: 'SET quantityReserved = quantityReserved - :qty, updated_at = :now',
-          ConditionExpression: 'quantityReserved >= :qty',
-          ExpressionAttributeValues: { ':qty': item.quantity, ':now': now },
-        } })),
-      ],
-    }));
+    await docClient.send(
+      new TransactWriteCommand({
+        TransactItems: buildExpireTransaction(booking, items, now, true),
+      }),
+    );
     return true;
   } catch (error: any) {
-    if (error.name === 'TransactionCanceledException' && error.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed') return false;
+    if (error.name === 'TransactionCanceledException') {
+      if (error.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed') {
+        return false;
+      }
+      // Fallback for pre-existing legacy items that do not yet have *Allocated attributes.
+      try {
+        await docClient.send(
+          new TransactWriteCommand({
+            TransactItems: buildExpireTransaction(booking, items, now, false),
+          }),
+        );
+        return true;
+      } catch (legacyError: any) {
+        if (
+          legacyError.name === 'TransactionCanceledException' &&
+          legacyError.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed'
+        ) {
+          return false;
+        }
+        throw legacyError;
+      }
+    }
     throw error;
   }
 }
@@ -365,55 +421,175 @@ export class ConditionalCheckError extends Error {
   }
 }
 
-// Reserve `qty` units of event + tier inventory atomically (two conditional updates).
-// Not a true multi-item DynamoDB transaction (kept simple for the Express/SAM setup),
-// but each individual update is conditionally guarded against overselling.
+async function reserveAtomicCounter(params: {
+  pk: string;
+  sk: string;
+  soldField: string;
+  reservedField: string;
+  allocatedField: string;
+  qty: number;
+  capacity: number;
+}): Promise<void> {
+  const { pk, sk, soldField, reservedField, allocatedField, qty, capacity } = params;
+  if (qty <= 0 || qty > capacity) {
+    throw new ConditionalCheckError();
+  }
+  const maxExisting = capacity - qty;
+
+  const attemptFastReserve = async () => {
+    await docClient.send(
+      new UpdateCommand({
+        TableName: TABLE_NAME,
+        Key: { PK: pk, SK: sk },
+        UpdateExpression: `ADD ${reservedField} :qty, ${allocatedField} :qty SET updated_at = :now`,
+        ConditionExpression:
+          `(attribute_exists(${allocatedField}) AND ${allocatedField} <= :maxExisting) OR ` +
+          `(attribute_not_exists(${allocatedField}) AND ` +
+          `(attribute_not_exists(${soldField}) OR ${soldField} = :zero) AND ` +
+          `(attribute_not_exists(${reservedField}) OR ${reservedField} = :zero))`,
+        ExpressionAttributeValues: {
+          ':qty': qty,
+          ':maxExisting': maxExisting,
+          ':zero': 0,
+          ':now': new Date().toISOString(),
+        },
+      }),
+    );
+  };
+
+  try {
+    await attemptFastReserve();
+    return;
+  } catch (e: any) {
+    if (e.name !== 'ConditionalCheckFailedException') throw e;
+  }
+
+  // Handle legacy items that already have sold/reserved counts but lack the atomic allocated counter.
+  const current = await docClient.send(
+    new GetCommand({
+      TableName: TABLE_NAME,
+      Key: { PK: pk, SK: sk },
+    }),
+  );
+  const item = current.Item;
+  if (!item || item[allocatedField] !== undefined) {
+    throw new ConditionalCheckError();
+  }
+
+  const sold = Number(item[soldField] ?? 0);
+  const reserved = Number(item[reservedField] ?? 0);
+  if (sold + reserved + qty > capacity) {
+    throw new ConditionalCheckError();
+  }
+
+  const soldCond =
+    item[soldField] === undefined
+      ? `attribute_not_exists(${soldField})`
+      : `${soldField} = :sold`;
+  const reservedCond =
+    item[reservedField] === undefined
+      ? `attribute_not_exists(${reservedField})`
+      : `${reservedField} = :reserved`;
+  const exprValues: Record<string, unknown> = {
+    ':newAllocated': sold + reserved + qty,
+    ':newReserved': reserved + qty,
+    ':now': new Date().toISOString(),
+  };
+  if (item[soldField] !== undefined) exprValues[':sold'] = sold;
+  if (item[reservedField] !== undefined) exprValues[':reserved'] = reserved;
+
+  try {
+    await docClient.send(
+      new UpdateCommand({
+        TableName: TABLE_NAME,
+        Key: { PK: pk, SK: sk },
+        UpdateExpression: `SET ${allocatedField} = :newAllocated, ${reservedField} = :newReserved, updated_at = :now`,
+        ConditionExpression: `attribute_not_exists(${allocatedField}) AND ${soldCond} AND ${reservedCond}`,
+        ExpressionAttributeValues: exprValues,
+      }),
+    );
+  } catch (e: any) {
+    if (e.name !== 'ConditionalCheckFailedException') throw e;
+    // A concurrent request may have just bootstrapped allocatedField — retry once on the atomic fast path.
+    try {
+      await attemptFastReserve();
+    } catch (retryErr: any) {
+      if (retryErr.name === 'ConditionalCheckFailedException') {
+        throw new ConditionalCheckError();
+      }
+      throw retryErr;
+    }
+  }
+}
+
+async function decrementInventoryAndAllocated(params: {
+  pk: string;
+  sk: string;
+  primaryField: string;
+  allocatedField: string;
+  qty: number;
+}): Promise<void> {
+  const { pk, sk, primaryField, allocatedField, qty } = params;
+  const now = new Date().toISOString();
+  try {
+    await docClient.send(
+      new UpdateCommand({
+        TableName: TABLE_NAME,
+        Key: { PK: pk, SK: sk },
+        UpdateExpression: `ADD ${primaryField} :negQty, ${allocatedField} :negQty SET updated_at = :now`,
+        ConditionExpression: `attribute_exists(${allocatedField}) AND ${allocatedField} >= :qty`,
+        ExpressionAttributeValues: {
+          ':negQty': -qty,
+          ':qty': qty,
+          ':now': now,
+        },
+      }),
+    );
+  } catch (e: any) {
+    if (e.name !== 'ConditionalCheckFailedException') throw e;
+    await docClient.send(
+      new UpdateCommand({
+        TableName: TABLE_NAME,
+        Key: { PK: pk, SK: sk },
+        UpdateExpression: `ADD ${primaryField} :negQty SET updated_at = :now`,
+        ExpressionAttributeValues: {
+          ':negQty': -qty,
+          ':now': now,
+        },
+      }),
+    );
+  }
+}
+
+// Reserve `qty` units of event inventory atomically using the combined allocated counter
+// (totalTicketsSold + totalTicketsReserved) so concurrent checkouts cannot oversell.
 export async function reserveEventInventory(
   eventId: string,
   qty: number,
   capacity: number,
 ): Promise<void> {
-  const maxExisting = capacity - qty;
-  try {
-    await docClient.send(
-      new UpdateCommand({
-        TableName: TABLE_NAME,
-        Key: { PK: 'ENTITY#EVENT', SK: eventId },
-        UpdateExpression:
-          'ADD totalTicketsReserved :qty SET updated_at = :now',
-        ConditionExpression:
-          '(attribute_not_exists(totalTicketsSold) OR totalTicketsSold <= :maxSoldPlusQty) AND (attribute_not_exists(totalTicketsReserved) OR totalTicketsReserved <= :maxExisting)',
-        ExpressionAttributeValues: {
-          ':qty': qty,
-          ':maxExisting': maxExisting,
-          ':maxSoldPlusQty': capacity,
-          ':now': new Date().toISOString(),
-        },
-      }),
-    );
-  } catch (e: any) {
-    if (e.name === 'ConditionalCheckFailedException') {
-      throw new ConditionalCheckError();
-    }
-    throw e;
-  }
+  await reserveAtomicCounter({
+    pk: 'ENTITY#EVENT',
+    sk: eventId,
+    soldField: 'totalTicketsSold',
+    reservedField: 'totalTicketsReserved',
+    allocatedField: 'totalTicketsAllocated',
+    qty,
+    capacity,
+  });
 }
 
 export async function releaseEventInventory(
   eventId: string,
   qty: number,
 ): Promise<void> {
-  await docClient.send(
-    new UpdateCommand({
-      TableName: TABLE_NAME,
-      Key: { PK: 'ENTITY#EVENT', SK: eventId },
-      UpdateExpression: 'ADD totalTicketsReserved :negQty SET updated_at = :now',
-      ExpressionAttributeValues: {
-        ':negQty': -qty,
-        ':now': new Date().toISOString(),
-      },
-    }),
-  );
+  await decrementInventoryAndAllocated({
+    pk: 'ENTITY#EVENT',
+    sk: eventId,
+    primaryField: 'totalTicketsReserved',
+    allocatedField: 'totalTicketsAllocated',
+    qty,
+  });
 }
 
 export async function confirmEventInventory(
@@ -439,65 +615,43 @@ export async function restoreEventInventoryOnRefund(
   eventId: string,
   qty: number,
 ): Promise<void> {
-  await docClient.send(
-    new UpdateCommand({
-      TableName: TABLE_NAME,
-      Key: { PK: 'ENTITY#EVENT', SK: eventId },
-      UpdateExpression: 'ADD totalTicketsSold :negQty SET updated_at = :now',
-      ExpressionAttributeValues: {
-        ':negQty': -qty,
-        ':now': new Date().toISOString(),
-      },
-    }),
-  );
+  await decrementInventoryAndAllocated({
+    pk: 'ENTITY#EVENT',
+    sk: eventId,
+    primaryField: 'totalTicketsSold',
+    allocatedField: 'totalTicketsAllocated',
+    qty,
+  });
 }
 
-// Same set of operations scoped to a ticket tier (quantityReserved / quantitySold)
+// Same set of operations scoped to a ticket tier (quantityReserved / quantitySold / quantityAllocated)
 export async function reserveTierInventory(
   ticketTierId: string,
   qty: number,
   maxQuantity: number,
 ): Promise<void> {
-  const maxExisting = maxQuantity - qty;
-  try {
-    await docClient.send(
-      new UpdateCommand({
-        TableName: TABLE_NAME,
-        Key: { PK: 'ENTITY#TICKET_TIER', SK: ticketTierId },
-        UpdateExpression: 'ADD quantityReserved :qty SET updated_at = :now',
-        ConditionExpression:
-          '(attribute_not_exists(quantitySold) OR quantitySold <= :maxQty) AND (attribute_not_exists(quantityReserved) OR quantityReserved <= :maxExisting)',
-        ExpressionAttributeValues: {
-          ':qty': qty,
-          ':maxExisting': maxExisting,
-          ':maxQty': maxQuantity,
-          ':now': new Date().toISOString(),
-        },
-      }),
-    );
-  } catch (e: any) {
-    if (e.name === 'ConditionalCheckFailedException') {
-      throw new ConditionalCheckError();
-    }
-    throw e;
-  }
+  await reserveAtomicCounter({
+    pk: 'ENTITY#TICKET_TIER',
+    sk: ticketTierId,
+    soldField: 'quantitySold',
+    reservedField: 'quantityReserved',
+    allocatedField: 'quantityAllocated',
+    qty,
+    capacity: maxQuantity,
+  });
 }
 
 export async function releaseTierInventory(
   ticketTierId: string,
   qty: number,
 ): Promise<void> {
-  await docClient.send(
-    new UpdateCommand({
-      TableName: TABLE_NAME,
-      Key: { PK: 'ENTITY#TICKET_TIER', SK: ticketTierId },
-      UpdateExpression: 'ADD quantityReserved :negQty SET updated_at = :now',
-      ExpressionAttributeValues: {
-        ':negQty': -qty,
-        ':now': new Date().toISOString(),
-      },
-    }),
-  );
+  await decrementInventoryAndAllocated({
+    pk: 'ENTITY#TICKET_TIER',
+    sk: ticketTierId,
+    primaryField: 'quantityReserved',
+    allocatedField: 'quantityAllocated',
+    qty,
+  });
 }
 
 export async function confirmTierInventory(
@@ -523,15 +677,11 @@ export async function restoreTierInventoryOnRefund(
   ticketTierId: string,
   qty: number,
 ): Promise<void> {
-  await docClient.send(
-    new UpdateCommand({
-      TableName: TABLE_NAME,
-      Key: { PK: 'ENTITY#TICKET_TIER', SK: ticketTierId },
-      UpdateExpression: 'ADD quantitySold :negQty SET updated_at = :now',
-      ExpressionAttributeValues: {
-        ':negQty': -qty,
-        ':now': new Date().toISOString(),
-      },
-    }),
-  );
+  await decrementInventoryAndAllocated({
+    pk: 'ENTITY#TICKET_TIER',
+    sk: ticketTierId,
+    primaryField: 'quantitySold',
+    allocatedField: 'quantityAllocated',
+    qty,
+  });
 }

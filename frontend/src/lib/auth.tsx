@@ -23,13 +23,34 @@ export interface AuthUser {
   city_preference?: string;
 }
 
+const OAUTH_STATE_KEY = 'bb_oauth_state';
+const OAUTH_CODE_VERIFIER_KEY = 'bb_oauth_code_verifier';
+
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function generateRandomToken(byteLength = 32): string {
+  const bytes = new Uint8Array(byteLength);
+  window.crypto.getRandomValues(bytes);
+  return toBase64Url(bytes);
+}
+
+async function computePkceChallenge(verifier: string): Promise<string> {
+  const data = new TextEncoder().encode(verifier);
+  const digest = await window.crypto.subtle.digest('SHA-256', data);
+  return toBase64Url(new Uint8Array(digest));
+}
+
 interface AuthContextType {
   user: AuthUser | null;
   token: string | null;
   loading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
   loginWithCognito: (returnTo?: string) => Promise<void>;
-  handleCognitoCallback: (code: string) => Promise<void>;
+  handleCognitoCallback: (code: string, state: string | null) => Promise<void>;
   logout: () => void;
   isAdmin: boolean;
   isSuperAdmin: boolean;
@@ -98,14 +119,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const loginWithCognito = async (returnTo?: string) => {
-    const res = await getCognitoLoginUrl();
+    const state = generateRandomToken(24);
+    const codeVerifier = generateRandomToken(32);
+    const codeChallenge = await computePkceChallenge(codeVerifier);
+    const res = await getCognitoLoginUrl({ state, codeChallenge });
+    sessionStorage.setItem(OAUTH_STATE_KEY, state);
+    sessionStorage.setItem(OAUTH_CODE_VERIFIER_KEY, codeVerifier);
     sessionStorage.setItem(AUTH_RETURN_PATH_KEY, getAuthReturnPath(returnTo));
     window.location.href = res.data.loginUrl;
   };
 
-  const handleCognitoCallback = useCallback(async (code: string) => {
+  const handleCognitoCallback = useCallback(async (code: string, state: string | null) => {
+    const expectedState = sessionStorage.getItem(OAUTH_STATE_KEY);
+    const codeVerifier = sessionStorage.getItem(OAUTH_CODE_VERIFIER_KEY);
+    sessionStorage.removeItem(OAUTH_STATE_KEY);
+    sessionStorage.removeItem(OAUTH_CODE_VERIFIER_KEY);
+
+    if (!expectedState || !state || state !== expectedState) {
+      throw new Error('Invalid or expired sign-in state. Please try signing in again.');
+    }
+
     const redirectUri = `${window.location.origin}/auth/callback`;
-    const res = await exchangeCognitoCode(code, redirectUri);
+    const res = await exchangeCognitoCode(code, redirectUri, codeVerifier || undefined);
     const { id_token, refresh_token, user: userData } = res.data;
     setUser(userData);
     setToken(id_token);

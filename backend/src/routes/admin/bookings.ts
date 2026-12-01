@@ -13,6 +13,7 @@ import { bookingSelections, parseTicketSelections, TicketOrderError } from '../.
 import { generateTicketNumber, generateAndStoreQrCode, generateAndStoreTicketPdf } from '../../services/tickets';
 import { sendBookingConfirmation, sendTicketDelivery } from '../../services/email';
 import { isValidOptionalPhone, PHONE_ERROR } from '../../services/phone-validation';
+import { escapeCsvCell } from '../../services/csv';
 
 const router = Router();
 router.use(authenticate, requireAdmin);
@@ -62,7 +63,7 @@ router.get('/export', async (req: AuthRequest, res: Response): Promise<void> => 
     b.totalAmountMinor, b.currency, b.bookingStatus, b.paymentStatus, b.created_at,
   ]);
   const csv = [header, ...rows]
-    .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+    .map((row) => row.map(escapeCsvCell).join(','))
     .join('\n');
 
   auditLog(req.user!.id, 'EXPORT_BOOKINGS', 'BOOKING', eventId || '*', {
