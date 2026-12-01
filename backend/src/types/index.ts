@@ -7,6 +7,7 @@ export type UserRole = 'CUSTOMER' | 'ADMIN' | 'SUPER_ADMIN';
 export interface User {
   id: string;
   cognito_sub?: string;
+  cognito_username?: string;
   email: string;
   display_name: string;
   role: UserRole;

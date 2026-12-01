@@ -220,14 +220,34 @@ export async function resetPassword(email: string, code: string, newPassword: st
   });
 }
 
-export async function getCognitoLoginUrl() {
-  return apiFetch<{ success: boolean; data: { loginUrl: string } }>('/auth/cognito/login');
+export async function getCognitoLoginUrl(params?: {
+  state?: string;
+  codeChallenge?: string;
+}) {
+  const qs = new URLSearchParams();
+  if (params?.state) qs.set('state', params.state);
+  if (params?.codeChallenge) {
+    qs.set('code_challenge', params.codeChallenge);
+    qs.set('code_challenge_method', 'S256');
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch<{ success: boolean; data: { loginUrl: string; state?: string } }>(
+    `/auth/cognito/login${suffix}`,
+  );
 }
 
-export async function exchangeCognitoCode(code: string, redirectUri: string) {
+export async function exchangeCognitoCode(
+  code: string,
+  redirectUri: string,
+  codeVerifier?: string,
+) {
   return apiFetch<AuthTokenResponse>('/auth/cognito/token', {
     method: 'POST',
-    body: { code, redirect_uri: redirectUri },
+    body: {
+      code,
+      redirect_uri: redirectUri,
+      ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
+    },
   });
 }
 

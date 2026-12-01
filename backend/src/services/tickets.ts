@@ -9,8 +9,102 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { uploadBuffer } from './s3';
 import { TicketEntity, EventEntity } from '../types';
 
-const TICKET_SIGNING_SECRET =
-  process.env.TICKET_SIGNING_SECRET || 'brothers-beats-local-dev-secret';
+const LOCAL_DEV_FALLBACK_SECRET = 'brothers-beats-local-dev-secret';
+const SECRET_CACHE_TTL = 60 * 60 * 1000;
+
+let _cachedSigningSecret: string | null = null;
+let _signingSecretExpiry = 0;
+
+function isProductionRuntime(): boolean {
+  return process.env.NODE_ENV === 'production' || Boolean(process.env.USE_DYNAMODB);
+}
+
+// Fail fast when running non-Lambda production with no configured secret.
+if (
+  !process.env.AWS_LAMBDA_FUNCTION_NAME &&
+  isProductionRuntime() &&
+  (!process.env.TICKET_SIGNING_SECRET ||
+    process.env.TICKET_SIGNING_SECRET === LOCAL_DEV_FALLBACK_SECRET)
+) {
+  throw new Error(
+    '[Tickets] TICKET_SIGNING_SECRET must be set to a non-default value in production',
+  );
+}
+
+/**
+ * Loads the ticket HMAC signing secret from AWS SSM Parameter Store (via the
+ * Parameters & Secrets Lambda Extension) when running in Lambda, or from
+ * TICKET_SIGNING_SECRET env var otherwise.
+ */
+export async function loadTicketSigningSecret(): Promise<string> {
+  if (_cachedSigningSecret && Date.now() < _signingSecretExpiry) {
+    return _cachedSigningSecret;
+  }
+
+  if (process.env.TICKET_SIGNING_SECRET) {
+    if (
+      isProductionRuntime() &&
+      process.env.TICKET_SIGNING_SECRET === LOCAL_DEV_FALLBACK_SECRET
+    ) {
+      throw new Error('[Tickets] Default dev signing secret is forbidden in production');
+    }
+    _cachedSigningSecret = process.env.TICKET_SIGNING_SECRET;
+    _signingSecretExpiry = Date.now() + SECRET_CACHE_TTL;
+    return _cachedSigningSecret;
+  }
+
+  if (process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    const isProd = process.env.NODE_ENV === 'production';
+    const paramName = encodeURIComponent(
+      `/brothers-beats/${isProd ? 'prod' : 'dev'}/ticket-signing-secret`,
+    );
+    const url = `http://localhost:2773/systemsmanager/parameters/get?name=${paramName}&withDecryption=true`;
+    const res = await fetch(url, {
+      headers: { 'X-Aws-Parameters-Secrets-Token': process.env.AWS_SESSION_TOKEN || '' },
+    });
+    if (!res.ok) {
+      throw new Error(
+        `[Tickets] Failed to fetch ticket signing secret from SSM extension: ${res.status}`,
+      );
+    }
+    const body = (await res.json()) as { Parameter?: { Value?: string } };
+    const value = body.Parameter?.Value?.trim();
+    if (!value || value === LOCAL_DEV_FALLBACK_SECRET) {
+      throw new Error('[Tickets] SSM ticket signing secret is missing or invalid');
+    }
+    _cachedSigningSecret = value;
+    _signingSecretExpiry = Date.now() + SECRET_CACHE_TTL;
+    return _cachedSigningSecret;
+  }
+
+  if (isProductionRuntime()) {
+    throw new Error('[Tickets] TICKET_SIGNING_SECRET is required in production');
+  }
+
+  return LOCAL_DEV_FALLBACK_SECRET;
+}
+
+function getSigningSecretSync(override?: string): string {
+  if (override) return override;
+  if (_cachedSigningSecret && Date.now() < _signingSecretExpiry) {
+    return _cachedSigningSecret;
+  }
+  if (process.env.TICKET_SIGNING_SECRET) {
+    if (
+      isProductionRuntime() &&
+      process.env.TICKET_SIGNING_SECRET === LOCAL_DEV_FALLBACK_SECRET
+    ) {
+      throw new Error('[Tickets] Default dev signing secret is forbidden in production');
+    }
+    return process.env.TICKET_SIGNING_SECRET;
+  }
+  if (isProductionRuntime() || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    throw new Error(
+      '[Tickets] Ticket signing secret has not been loaded; call loadTicketSigningSecret() first',
+    );
+  }
+  return LOCAL_DEV_FALLBACK_SECRET;
+}
 
 export function generateTicketNumber(): string {
   const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -19,9 +113,9 @@ export function generateTicketNumber(): string {
 }
 
 // Signed token — does not encode any personal data, only a signature over the ticketId.
-export function signTicket(ticketId: string): string {
+export function signTicket(ticketId: string, secret?: string): string {
   return crypto
-    .createHmac('sha256', TICKET_SIGNING_SECRET)
+    .createHmac('sha256', getSigningSecretSync(secret))
     .update(ticketId)
     .digest('hex')
     .slice(0, 32);
@@ -30,23 +124,26 @@ export function signTicket(ticketId: string): string {
 export function verifyTicketSignature(
   ticketId: string,
   signature: string,
+  secret?: string,
 ): boolean {
-  const expected = signTicket(ticketId);
+  const expected = signTicket(ticketId, secret);
+  if (signature.length !== expected.length) return false;
   return crypto.timingSafeEqual(
-    Buffer.from(expected),
-    Buffer.from(signature.padEnd(expected.length, '0').slice(0, expected.length)),
+    Buffer.from(expected, 'utf8'),
+    Buffer.from(signature, 'utf8'),
   );
 }
 
-export function buildQrContent(ticketId: string): string {
-  return `bbe_ticket:${ticketId}:${signTicket(ticketId)}`;
+export function buildQrContent(ticketId: string, secret?: string): string {
+  return `bbe_ticket:${ticketId}:${signTicket(ticketId, secret)}`;
 }
 
 // Generates a QR PNG for the ticket and uploads it to S3. Returns the S3 key.
 export async function generateAndStoreQrCode(
   ticketId: string,
 ): Promise<string> {
-  const content = buildQrContent(ticketId);
+  const secret = await loadTicketSigningSecret();
+  const content = buildQrContent(ticketId, secret);
   const pngBuffer = await QRCode.toBuffer(content, {
     type: 'png',
     width: 400,
@@ -63,7 +160,8 @@ export async function generateAndStoreTicketPdf(
   event: EventEntity,
   buyerName: string,
 ): Promise<string> {
-  const content = buildQrContent(ticket.id);
+  const secret = await loadTicketSigningSecret();
+  const content = buildQrContent(ticket.id, secret);
   const qrDataUrl = await QRCode.toDataURL(content, { width: 300, margin: 2 });
   const qrPngBytes = Buffer.from(qrDataUrl.split(',')[1], 'base64');
 

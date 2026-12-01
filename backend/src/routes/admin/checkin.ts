@@ -10,6 +10,7 @@ import { AuthRequest, authenticate, requireAdmin } from '../../middleware/auth';
 import { auditLog } from '../../middleware/audit';
 import { TicketEntity, EventEntity, TicketTierEntity } from '../../types';
 import { parseScannedCode } from '../../services/checkin';
+import { loadTicketSigningSecret } from '../../services/tickets';
 
 const router = Router();
 router.use(authenticate, requireAdmin);
@@ -50,7 +51,8 @@ router.post('/', async (req: AuthRequest, res: Response): Promise<void> => {
     });
   };
 
-  const lookup = parseScannedCode(code);
+  const signingSecret = await loadTicketSigningSecret();
+  const lookup = parseScannedCode(code, signingSecret);
   if (!lookup) {
     await respond('INVALID', undefined, 'Not a valid Brothers Beats ticket code.');
     return;

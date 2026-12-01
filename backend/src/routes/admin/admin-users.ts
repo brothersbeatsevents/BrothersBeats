@@ -60,11 +60,13 @@ router.post('/invite', async (req: AuthRequest, res: Response): Promise<void> =>
   }
 
   const groupName = role === 'SUPER_ADMIN' ? SUPER_ADMIN_GROUP : ADMIN_GROUP;
-  await adminInviteUser(email, name, groupName);
+  const invited = await adminInviteUser(email, name, groupName);
 
   const now = new Date().toISOString();
   const user: User = {
     id: `user-${uuid()}`,
+    cognito_sub: invited.sub,
+    cognito_username: invited.username,
     email,
     display_name: name,
     role,
@@ -96,6 +98,8 @@ router.patch('/:id', async (req: AuthRequest, res: Response): Promise<void> => {
   }
 
   const { role, disabled } = req.body;
+  const cognitoUsername = user.cognito_username || user.cognito_sub || user.email;
+
   if (role && role !== user.role) {
     if (!['ADMIN', 'SUPER_ADMIN'].includes(role)) {
       res.status(400).json({ success: false, error: 'role must be ADMIN or SUPER_ADMIN' });
@@ -103,17 +107,35 @@ router.patch('/:id', async (req: AuthRequest, res: Response): Promise<void> => {
     }
     const oldGroup = user.role === 'SUPER_ADMIN' ? SUPER_ADMIN_GROUP : ADMIN_GROUP;
     const newGroup = role === 'SUPER_ADMIN' ? SUPER_ADMIN_GROUP : ADMIN_GROUP;
-    if (cognitoConfigured() && user.cognito_sub) {
-      await removeUserFromGroup(user.cognito_sub, oldGroup).catch(() => {});
-      await addUserToGroup(user.cognito_sub, newGroup).catch(() => {});
+    if (cognitoConfigured()) {
+      try {
+        await removeUserFromGroup(cognitoUsername, oldGroup);
+        await addUserToGroup(cognitoUsername, newGroup);
+      } catch (err) {
+        console.error('[AdminUsers] Failed to sync Cognito group change:', err);
+        res.status(502).json({
+          success: false,
+          error: 'Failed to update admin role in Cognito; no changes were saved',
+        });
+        return;
+      }
     }
     user.role = role;
   }
 
   if (disabled !== undefined && disabled !== user.disabled) {
-    if (cognitoConfigured() && user.cognito_sub) {
-      if (disabled) await disableCognitoUser(user.cognito_sub).catch(() => {});
-      else await enableCognitoUser(user.cognito_sub).catch(() => {});
+    if (cognitoConfigured()) {
+      try {
+        if (disabled) await disableCognitoUser(cognitoUsername);
+        else await enableCognitoUser(cognitoUsername);
+      } catch (err) {
+        console.error('[AdminUsers] Failed to sync Cognito enabled state:', err);
+        res.status(502).json({
+          success: false,
+          error: 'Failed to update admin status in Cognito; no changes were saved',
+        });
+        return;
+      }
     }
     user.disabled = disabled;
   }

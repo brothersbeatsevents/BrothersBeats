@@ -1,7 +1,8 @@
 import { Router, Response } from 'express';
+import crypto from 'crypto';
 import { v4 as uuid } from 'uuid';
 import { db } from '../store';
-import { AuthRequest, authenticate, generateToken } from '../middleware/auth';
+import { AuthRequest, authenticate, generateToken, resolveRoleFromGroups } from '../middleware/auth';
 import {
   verifyCognitoToken,
   isConfigured as cognitoConfigured,
@@ -59,16 +60,43 @@ function publicUser(user: User) {
   };
 }
 
+function isFederatedUsername(username?: string): boolean {
+  if (!username) return false;
+  return /^(google|facebook|apple|signinwithapple|loginwithamazon|oidc|saml)_/i.test(username);
+}
+
+function isAllowedRedirectUri(redirectUri: string): boolean {
+  return ALLOWED_FRONTEND_URLS.some(
+    (allowed) => redirectUri === `${allowed}/auth/callback`,
+  );
+}
+
 async function findOrCreateCustomer(payload: {
   sub: string;
   email?: string;
+  email_verified?: boolean;
   name?: string;
   picture?: string;
   'cognito:username'?: string;
+  'cognito:groups'?: string[];
 }): Promise<User> {
+  const username = payload['cognito:username'];
+  const isFederated = isFederatedUsername(username);
+  const effectiveRole = resolveRoleFromGroups(payload['cognito:groups'], 'CUSTOMER', true);
+
   let user = await db.findBy<User>('users', 'cognito_sub', payload.sub);
-  if (!user && payload.email) {
-    user = await db.findBy<User>('users', 'email', payload.email);
+  if (!user && payload.email && payload.email_verified === true) {
+    const byEmail = await db.findBy<User>('users', 'email', payload.email);
+    if (byEmail) {
+      const sameIdentityOrUnbound = !byEmail.cognito_sub || byEmail.cognito_sub === payload.sub;
+      const isPrivilegedRecord = byEmail.role === 'ADMIN' || byEmail.role === 'SUPER_ADMIN';
+      const canLinkPrivileged =
+        !isFederated &&
+        (effectiveRole === 'ADMIN' || effectiveRole === 'SUPER_ADMIN');
+      if (sameIdentityOrUnbound && (!isPrivilegedRecord || canLinkPrivileged)) {
+        user = byEmail;
+      }
+    }
   }
 
   if (!user) {
@@ -77,10 +105,11 @@ async function findOrCreateCustomer(payload: {
     user = {
       id: `user-${uuid()}`,
       cognito_sub: payload.sub,
+      cognito_username: username,
       email: payload.email || '',
       display_name: displayName,
-      role: 'CUSTOMER',
-      google_verified: !!payload['cognito:username']?.startsWith('google_'),
+      role: effectiveRole,
+      google_verified: Boolean(username?.toLowerCase().startsWith('google_')),
       avatar_url: payload.picture,
       marketing_consent: false,
       created_at: now,
@@ -93,14 +122,15 @@ async function findOrCreateCustomer(payload: {
         console.error,
       );
     }
-  } else if (!user.cognito_sub) {
-    user.cognito_sub = payload.sub;
+  } else if (!user.cognito_sub || (!user.cognito_username && username)) {
+    if (!user.cognito_sub) user.cognito_sub = payload.sub;
+    if (!user.cognito_username && username) user.cognito_username = username;
     if (payload.picture && !user.avatar_url) user.avatar_url = payload.picture;
     user.updated_at = new Date().toISOString();
     await db.put('users', user);
   }
 
-  return user;
+  return effectiveRole === user.role ? user : { ...user, role: effectiveRole };
 }
 
 // POST /api/auth/login — Mock login for local development (disabled when Cognito is active)
@@ -144,16 +174,34 @@ router.get('/cognito/login', (req: AuthRequest, res: Response): void => {
   }
 
   const redirectUri = `${resolveFrontendOrigin(req)}/auth/callback`;
-  const loginUrl = `${COGNITO_DOMAIN}/oauth2/authorize?client_id=${COGNITO_CLIENT_ID}&response_type=code&scope=openid+email+profile&identity_provider=Google&redirect_uri=${encodeURIComponent(redirectUri)}`;
+  const rawState = typeof req.query.state === 'string' ? req.query.state.trim() : '';
+  const state = rawState || crypto.randomBytes(24).toString('base64url');
+  const codeChallenge =
+    typeof req.query.code_challenge === 'string' ? req.query.code_challenge.trim() : '';
 
-  res.json({ success: true, data: { loginUrl } });
+  const params = new URLSearchParams({
+    client_id: COGNITO_CLIENT_ID,
+    response_type: 'code',
+    scope: 'openid email profile',
+    identity_provider: 'Google',
+    redirect_uri: redirectUri,
+    state,
+  });
+  if (codeChallenge) {
+    params.set('code_challenge', codeChallenge);
+    params.set('code_challenge_method', 'S256');
+  }
+
+  const loginUrl = `${COGNITO_DOMAIN}/oauth2/authorize?${params.toString()}`;
+
+  res.json({ success: true, data: { loginUrl, state } });
 });
 
 // POST /api/auth/cognito/token — Exchange authorization code for tokens
 router.post(
   '/cognito/token',
   async (req: AuthRequest, res: Response): Promise<void> => {
-    const { code, redirect_uri } = req.body;
+    const { code, redirect_uri, code_verifier } = req.body;
     if (!code) {
       res
         .status(400)
@@ -161,17 +209,30 @@ router.post(
       return;
     }
 
+    const effectiveRedirectUri = redirect_uri || `${FRONTEND_URL}/auth/callback`;
+    if (typeof effectiveRedirectUri !== 'string' || !isAllowedRedirectUri(effectiveRedirectUri)) {
+      res
+        .status(400)
+        .json({ success: false, error: 'Invalid redirect_uri' });
+      return;
+    }
+
     try {
       const tokenEndpoint = `${COGNITO_DOMAIN}/oauth2/token`;
+      const bodyParams = new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: COGNITO_CLIENT_ID,
+        code,
+        redirect_uri: effectiveRedirectUri,
+      });
+      if (typeof code_verifier === 'string' && code_verifier.trim()) {
+        bodyParams.set('code_verifier', code_verifier.trim());
+      }
+
       const tokenResponse = await fetch(tokenEndpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          grant_type: 'authorization_code',
-          client_id: COGNITO_CLIENT_ID,
-          code,
-          redirect_uri: redirect_uri || `${FRONTEND_URL}/auth/callback`,
-        }).toString(),
+        body: bodyParams.toString(),
       });
 
       if (!tokenResponse.ok) {
@@ -196,7 +257,8 @@ router.post(
       // Ensure the customer is a member of the CUSTOMER group so bookings/refunds
       // authorization (role derived from Cognito groups) works immediately.
       if (!payload['cognito:groups']?.length) {
-        await addUserToGroup(payload.sub, CUSTOMER_GROUP).catch(() => {});
+        const cognitoUsername = payload['cognito:username'] || payload.sub;
+        await addUserToGroup(cognitoUsername, CUSTOMER_GROUP).catch(() => {});
       }
 
       res.json({

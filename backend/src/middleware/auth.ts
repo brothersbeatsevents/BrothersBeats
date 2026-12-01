@@ -38,31 +38,66 @@ export function generateToken(user: User): string {
   );
 }
 
+function isFederatedCognitoUsername(username?: string): boolean {
+  if (!username) return false;
+  return /^(google|facebook|apple|signinwithapple|loginwithamazon|oidc|saml)_/i.test(username);
+}
+
 // ── Resolve user from token payload ──
-async function resolveUser(sub: string, email?: string): Promise<User | null> {
+async function resolveUser(decoded: {
+  sub: string;
+  email?: string;
+  emailVerified: boolean;
+  groups?: string[];
+  username?: string;
+}): Promise<User | null> {
   // Try by cognito_sub first (for Cognito users)
   if (USE_COGNITO) {
-    const bySub = await db.findBy<User>('users', 'cognito_sub', sub);
+    const bySub = await db.findBy<User>('users', 'cognito_sub', decoded.sub);
     if (bySub) return bySub;
   }
 
   // Try by ID (for local dev mock tokens)
-  const byId = await db.get<User>('users', sub);
-  if (byId) return byId;
+  if (!USE_COGNITO) {
+    const byId = await db.get<User>('users', decoded.sub);
+    if (byId) return byId;
+  }
 
-  // Try by email as fallback
-  if (email) {
-    const byEmail = await db.findBy<User>('users', 'email', email);
-    if (byEmail) return byEmail;
+  // Email fallback: require verified email, and never cross-link a different
+  // Cognito identity or allow a federated identity to resolve a privileged admin record.
+  if (decoded.email && decoded.emailVerified) {
+    const byEmail = await db.findBy<User>('users', 'email', decoded.email);
+    if (byEmail) {
+      if (USE_COGNITO) {
+        if (byEmail.cognito_sub && byEmail.cognito_sub !== decoded.sub) {
+          return null;
+        }
+        const isPrivilegedRecord =
+          byEmail.role === 'ADMIN' || byEmail.role === 'SUPER_ADMIN';
+        if (isPrivilegedRecord) {
+          const tokenHasAdminGroup =
+            decoded.groups?.includes(SUPER_ADMIN_GROUP) ||
+            decoded.groups?.includes(ADMIN_GROUP);
+          if (isFederatedCognitoUsername(decoded.username) || !tokenHasAdminGroup) {
+            return null;
+          }
+        }
+      }
+      return byEmail;
+    }
   }
 
   return null;
 }
 
 // ── Token verification (Cognito or local JWT) ──
-async function verifyToken(
-  token: string,
-): Promise<{ sub: string; email?: string; emailVerified: boolean; groups?: string[] }> {
+async function verifyToken(token: string): Promise<{
+  sub: string;
+  email?: string;
+  emailVerified: boolean;
+  groups?: string[];
+  username?: string;
+}> {
   if (USE_COGNITO && cognitoConfigured()) {
     const payload = await verifyCognitoToken(token);
     return {
@@ -70,6 +105,7 @@ async function verifyToken(
       email: payload.email,
       emailVerified: payload.email_verified === true,
       groups: payload['cognito:groups'],
+      username: payload['cognito:username'],
     };
   }
 
@@ -79,20 +115,26 @@ async function verifyToken(
     email: string;
     role: string;
   };
-  return { sub: decoded.sub, email: decoded.email, emailVerified: true, groups: [decoded.role] };
+  return {
+    sub: decoded.sub,
+    email: decoded.email,
+    emailVerified: true,
+    groups: [decoded.role],
+  };
 }
 
 // Derive the application role from Cognito group membership (source of truth
-// for admin/super-admin) — falls back to the persisted user role otherwise.
-function resolveRoleFromGroups(
+// when Cognito is enabled). Never fall back to a stale DynamoDB admin role
+// when Cognito groups are absent or do not grant admin access.
+export function resolveRoleFromGroups(
   groups: string[] | undefined,
   fallback: UserRole,
+  cognitoActive: boolean = USE_COGNITO,
 ): UserRole {
-  if (!groups) return fallback;
-  if (groups.includes(SUPER_ADMIN_GROUP)) return 'SUPER_ADMIN';
-  if (groups.includes(ADMIN_GROUP)) return 'ADMIN';
-  if (groups.includes('CUSTOMER')) return 'CUSTOMER';
-  return fallback;
+  if (groups?.includes(SUPER_ADMIN_GROUP)) return 'SUPER_ADMIN';
+  if (groups?.includes(ADMIN_GROUP)) return 'ADMIN';
+  if (groups?.includes('CUSTOMER')) return 'CUSTOMER';
+  return cognitoActive ? 'CUSTOMER' : fallback;
 }
 
 // Verify token and attach user to request
@@ -110,7 +152,7 @@ export async function authenticate(
   try {
     const token = authHeader.substring(7);
     const decoded = await verifyToken(token);
-    const user = await resolveUser(decoded.sub, decoded.email);
+    const user = await resolveUser(decoded);
     if (!user) {
       res.status(401).json({ success: false, error: 'User not found' });
       return;
@@ -141,7 +183,7 @@ export async function optionalAuth(
     try {
       const token = authHeader.substring(7);
       const decoded = await verifyToken(token);
-      const user = await resolveUser(decoded.sub, decoded.email);
+      const user = await resolveUser(decoded);
       if (user && !user.disabled) {
         const effectiveRole = resolveRoleFromGroups(decoded.groups, user.role);
         req.user = effectiveRole === user.role ? user : { ...user, role: effectiveRole };
