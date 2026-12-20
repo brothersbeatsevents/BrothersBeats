@@ -11,6 +11,7 @@ export interface TicketTierData {
   minPerOrder: number;
   maxPerOrder: number;
   groupMinSize?: number;
+  peoplePerTicket?: number;
   onSale: boolean;
 }
 

@@ -468,10 +468,12 @@ function makeTicket(bookingId: string, eventId: string, ticketTierId: string, at
   };
 }
 
-const tickets: TicketEntity[] = [
-  makeTicket(confirmedBooking.id, eventUpcoming.id, 'tier-upcoming-standard', 'Alex Rivera'),
-  makeTicket(confirmedBooking.id, eventUpcoming.id, 'tier-upcoming-standard', 'Jordan Rivera'),
-];
+function buildSeedTickets(): TicketEntity[] {
+  return [
+    makeTicket(confirmedBooking.id, eventUpcoming.id, 'tier-upcoming-standard', 'Alex Rivera'),
+    makeTicket(confirmedBooking.id, eventUpcoming.id, 'tier-upcoming-standard', 'Jordan Rivera'),
+  ];
+}
 
 // ── Refund (for the refunded booking) ──
 const refund: RefundEntity = {
@@ -648,7 +650,7 @@ export function seedStore(): void {
   events.forEach((e) => store.events.set(e.id, e));
   tiers.forEach((t) => store.ticketTiers.set(t.id, t));
   bookings.forEach((b) => store.bookings.set(b.id, b));
-  tickets.forEach((t) => store.tickets.set(t.id, t));
+  buildSeedTickets().forEach((t) => store.tickets.set(t.id, t));
   store.refunds.set(refund.id, refund);
   subscribers.forEach((s) => store.subscribers.set(s.id, s));
   [draftCampaign, sentCampaign].forEach((c) => store.campaigns.set(c.id, c));

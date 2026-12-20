@@ -1,65 +1,23 @@
-// ──────────────────────────────────────────
-// Blended Early Bird pricing — Early Bird is never sold as its own selectable
-// ticket type. Instead, the first N "General Admission" (STANDARD) tickets
-// booked for an event are automatically priced at the Early Bird rate, where
-// N is however many Early Bird tickets remain, and the rest are priced at the
-// standard rate. Used by both the price-quote preview and checkout so the two
-// never disagree.
-// ──────────────────────────────────────────
+import { BookingLineItem, TicketTierEntity } from '../types';
 
-import { db } from '../store';
-import { TicketTierEntity } from '../types';
-
-export interface BlendedPrice {
-  standardQuantity: number;
-  standardUnitPriceAmountMinor: number;
-  earlyBirdQuantity: number;
-  earlyBirdUnitPriceAmountMinor: number;
-  subtotalAmountMinor: number;
+export function remaining(tier: TicketTierEntity): number {
+  return Math.max(0, tier.maxQuantity - tier.quantitySold - tier.quantityReserved);
 }
 
-function flatPrice(tier: TicketTierEntity, qty: number): BlendedPrice {
-  return {
-    standardQuantity: qty,
-    standardUnitPriceAmountMinor: tier.priceAmountMinor,
-    earlyBirdQuantity: 0,
-    earlyBirdUnitPriceAmountMinor: 0,
-    subtotalAmountMinor: tier.priceAmountMinor * qty,
-  };
+export function activeEarlyBird(tiers: TicketTierEntity[], currency: string, now: number) {
+  return tiers.find((tier) => tier.type === 'EARLY_BIRD' && tier.currency === currency &&
+    tier.active && Date.parse(tier.salesStartAt) <= now && Date.parse(tier.salesEndAt) >= now &&
+    remaining(tier) > 0);
 }
 
-/** Blend Early Bird + standard pricing for `qty` tickets of `tier` (the tier the buyer actually selected). */
-export async function computeBlendedPrice(
-  tier: TicketTierEntity,
-  qty: number,
-): Promise<BlendedPrice> {
-  // Early Bird discount only ever applies to General Admission (STANDARD) tickets.
-  if (tier.type !== 'STANDARD') return flatPrice(tier, qty);
-
-  const now = Date.now();
-  const siblingTiers = await db.filterBy<TicketTierEntity>('ticketTiers', 'eventId', tier.eventId);
-  const earlyBird = siblingTiers.find(
-    (t) =>
-      t.type === 'EARLY_BIRD' &&
-      t.active &&
-      new Date(t.salesStartAt).getTime() <= now &&
-      new Date(t.salesEndAt).getTime() >= now,
-  );
-  if (!earlyBird) return flatPrice(tier, qty);
-
-  // Tickets already sold/reserved against the STANDARD tier stand in for how many
-  // Early Bird slots have been consumed, since Early Bird can no longer be booked directly.
-  const alreadyConsumed = tier.quantitySold + tier.quantityReserved;
-  const earlyBirdRemaining = Math.max(0, earlyBird.maxQuantity - alreadyConsumed);
-  const earlyBirdQuantity = Math.min(qty, earlyBirdRemaining);
-  const standardQuantity = qty - earlyBirdQuantity;
-
+/** Inventory and fulfillment use admissions; pricing and Stripe use purchased units. */
+export function priceLine(tier: TicketTierEntity, units: number, price = tier.priceAmountMinor, selectedTierId?: string): BookingLineItem {
+  const early = tier.type === 'EARLY_BIRD';
   return {
-    standardQuantity,
-    standardUnitPriceAmountMinor: tier.priceAmountMinor,
-    earlyBirdQuantity,
-    earlyBirdUnitPriceAmountMinor: earlyBird.priceAmountMinor,
-    subtotalAmountMinor:
-      earlyBirdQuantity * earlyBird.priceAmountMinor + standardQuantity * tier.priceAmountMinor,
+    ticketTierId: tier.id, ticketTierName: tier.name, selectedTierId,
+    quantity: units * (tier.peoplePerTicket ?? 1), peoplePerTicket: tier.peoplePerTicket,
+    unitPriceAmountMinor: price, subtotalAmountMinor: units * price,
+    earlyBirdQuantity: early ? units : 0, earlyBirdUnitPriceAmountMinor: early ? price : 0,
+    standardQuantity: early ? 0 : units, standardUnitPriceAmountMinor: early ? 0 : price,
   };
 }

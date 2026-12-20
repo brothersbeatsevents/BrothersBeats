@@ -4,7 +4,13 @@ In Admin → Events, open the event and choose **Add ticket type → Child**. Th
 
 Every free child admission creates an individual ticket with a QR code and PDF. It counts toward event capacity, ticket totals and attendance, with its own row in sales reports. A booking containing only free tickets confirms immediately without Stripe. A booking containing paid and free tickets uses one Stripe checkout and issues all tickets after payment confirmation.
 
-Customers and admins making manual bookings can select multiple ticket types in one booking. Public checkout enforces each type’s limits, the Group minimum, and the event’s combined per-order limit and capacity. Early Bird remains an automatic discount on Standard tickets.
+Customers and admins making manual bookings can select multiple ticket types in one booking. For a family of four, choose **Group / Family** or **Custom**, set **People per ticket** to 4 and enter the price for the entire pack. A capacity of 40 people allows 10 packs. A selection of 1 charges once, counts 4 against both capacities and issues 4 individual QR codes and PDFs. Tier purchase limits and fixed discounts apply per pack; event limits apply per person. Existing per-person Group minimums are unchanged. Changing pack size does not reissue old bookings.
+
+Online Standard selections use available Early Bird inventory first during its sales window. Only the remainder consumes Standard inventory. Each admission counts once toward the event, and reports show the actual tiers. Manual bookings use the explicitly chosen tier. Existing bookings keep their recorded allocation; before rollout, reconcile any historical Early Bird sales recorded against Standard so the remaining Early Bird allocation is correct.
+
+Event terms and conditions appear on the published event page and above checkout consent, with a link to the site Terms of Service.
+
+For pack pricing, `/api/pricing/quote` returns purchased packs in each line's `quantity` and people in `admissionCount`. The overall quote quantity and stored booking quantities count people. A separate selectable Early Bird offer can remain a named Standard tier with its own price and stock, provided there is no active automatic Early Bird tier.
 
 After selecting tickets and clicking **Next**, signed-out visitors can **Sign in**, **Sign up**, or **Continue as guest** when the event permits guest checkout. The selected ticket types and quantities stay in the checkout URL through sign-in, account verification, Google sign-in, and password reset. Signed-in customers proceed directly to their booking details.
 

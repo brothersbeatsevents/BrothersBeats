@@ -26,7 +26,7 @@ export async function applyDiscountCode(quote: PriceQuote, input: unknown): Prom
     ? Math.round(price * Math.round(discount.value * 100) / 10000) : discount.value));
   let savings = 0;
   const lineItems = quote.lineItems!.map((line) => {
-    if (discount.ticketTierIds.length && !discount.ticketTierIds.includes(line.ticketTierId)) return line;
+    if (discount.ticketTierIds.length && !discount.ticketTierIds.includes(line.selectedTierId ?? line.ticketTierId)) return line;
     const early = discountedUnit(line.earlyBirdUnitPriceAmountMinor);
     const standard = discountedUnit(line.standardUnitPriceAmountMinor);
     const total = early * line.earlyBirdQuantity + standard * line.standardQuantity;

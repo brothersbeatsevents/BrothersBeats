@@ -3,6 +3,7 @@ import { formatMoney } from '@/lib/format';
 export interface PriceLineData {
   ticketTierName: string;
   quantity: number;
+  admissionCount?: number;
   unitPriceAmountMinor: number;
   earlyBirdQuantity?: number;
   earlyBirdUnitPriceAmountMinor?: number;
@@ -30,13 +31,15 @@ export default function PriceSummary({ quote }: { quote: PriceQuoteData }) {
         <div key={index} className="space-y-2">
           {!!line.earlyBirdQuantity && (
             <div className="flex justify-between gap-3 text-bb-text-secondary">
-              <span>{line.ticketTierName} (Early Bird) × {line.earlyBirdQuantity}</span>
+              <span>{line.ticketTierName} × {line.earlyBirdQuantity}</span>
               <span className="shrink-0 whitespace-nowrap">{amount((line.earlyBirdUnitPriceAmountMinor || 0) * line.earlyBirdQuantity)}</span>
             </div>
           )}
           {(!line.earlyBirdQuantity || !!line.standardQuantity) && (
             <div className="flex justify-between gap-3 text-bb-text-secondary">
-              <span>{line.ticketTierName} × {line.earlyBirdQuantity ? line.standardQuantity : line.quantity}</span>
+              <span>{line.ticketTierName} × {line.quantity}
+                {line.admissionCount && ` (${line.admissionCount} people)`}
+              </span>
               <span className="shrink-0 whitespace-nowrap">{amount(line.earlyBirdQuantity
                 ? (line.standardUnitPriceAmountMinor || 0) * (line.standardQuantity || 0)
                 : line.unitPriceAmountMinor * line.quantity)}</span>

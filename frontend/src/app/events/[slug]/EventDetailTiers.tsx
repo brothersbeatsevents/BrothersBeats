@@ -49,7 +49,7 @@ export default function EventDetailTiers({ event: initialEvent }: { event: any }
   const items = useMemo(() => Object.entries(quantities)
     .filter(([, quantity]) => quantity > 0)
     .map(([ticketTierId, quantity]) => ({ ticketTierId, quantity })), [quantities]);
-  const quantity = items.reduce((sum, item) => sum + item.quantity, 0);
+  const quantity = tiers.reduce((sum, tier) => sum + (quantities[tier.id] || 0) * (tier.peoplePerTicket ?? 1), 0);
 
   function setTierQuantity(tier: TicketTierData, next: number) {
     setQuantities((current) => ({ ...current, [tier.id]: next }));
@@ -154,7 +154,9 @@ export default function EventDetailTiers({ event: initialEvent }: { event: any }
           const tierQty = quantities[tier.id] || 0;
           const tierSoldOut = tier.available <= 0;
           const disabled = tierSoldOut || !tier.onSale;
-          const availableMax = disabled ? 0 : Math.min(tier.maxPerOrder, tier.available, event.perOrderLimit - quantity + tierQty, event.availableTickets - quantity + tierQty);
+          const size = tier.peoplePerTicket ?? 1;
+          const remaining = Math.min(event.perOrderLimit, event.availableTickets) - quantity;
+          const availableMax = disabled ? 0 : Math.min(tier.maxPerOrder, tier.available, tierQty + Math.floor(remaining / size));
 
           const max = tierQty === 0 && availableMax < Math.max(tier.minPerOrder, tier.groupMinSize || 1) ? 0 : availableMax;
 
@@ -164,6 +166,7 @@ export default function EventDetailTiers({ event: initialEvent }: { event: any }
                 <p className="font-semibold text-bb-text">{tier.name}</p>
                 <p className="text-sm text-bb-text-secondary mt-0.5">
                   {tier.priceAmountMinor === 0 ? 'Free' : formatMoney(tier.priceAmountMinor, tier.currency)}
+                  {size > 1 && ` per pack of ${size} (one QR code per person)`}
                 </p>
                 {tier.description && (
                   <p className="text-xs text-bb-text-muted mt-1">{tier.description}</p>
@@ -194,7 +197,7 @@ export default function EventDetailTiers({ event: initialEvent }: { event: any }
 
       <div className="pt-4 border-t border-bb-border space-y-3">
         <div className="flex items-center justify-between font-bold text-bb-text">
-          <span>Subtotal</span>
+          <span>Subtotal ({quantity} {quantity === 1 ? 'person' : 'people'})</span>
           <span>{quoteLoading ? '…' : formatMoney(subtotalAmountMinor, currency)}</span>
         </div>
         {!quoteLoading && quote?.earlyBirdQuantity > 0 && (

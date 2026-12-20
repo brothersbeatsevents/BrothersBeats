@@ -486,6 +486,7 @@ router.post('/:id/ticket-tiers', async (req: AuthRequest, res: Response): Promis
     minPerOrder: Number(body.minPerOrder) || 1,
     maxPerOrder: Number(body.maxPerOrder) || 10,
     groupMinSize: body.groupMinSize ? Number(body.groupMinSize) : undefined,
+    peoplePerTicket: body.peoplePerTicket,
     visible: body.visible ?? true,
     active: body.active ?? true,
     sortOrder: body.sortOrder ?? existingTiers.length,
@@ -514,7 +515,7 @@ router.patch('/:id/ticket-tiers/:tierId', async (req: AuthRequest, res: Response
     return;
   }
   const fields = ['name', 'description', 'priceAmountMinor', 'currency', 'salesStartAt', 'salesEndAt',
-    'maxQuantity', 'minPerOrder', 'maxPerOrder', 'groupMinSize', 'visible', 'active', 'sortOrder', 'type'] as const;
+    'maxQuantity', 'minPerOrder', 'maxPerOrder', 'groupMinSize', 'peoplePerTicket', 'visible', 'active', 'sortOrder', 'type'] as const;
   for (const field of fields) {
     if (req.body[field] !== undefined) (tier as any)[field] = req.body[field];
   }

@@ -6,6 +6,11 @@ export function validateTicketTier(tier: TicketTierEntity): string | null {
   if (!Number.isSafeInteger(tier.priceAmountMinor) || tier.priceAmountMinor < 0) return 'Price must be a non-negative amount in minor units';
   if (!Number.isSafeInteger(tier.maxQuantity) || tier.maxQuantity < 1) return 'Capacity must be a positive integer';
   if (tier.maxQuantity < tier.quantitySold + tier.quantityReserved) return 'Capacity cannot be less than tickets already sold/reserved';
+  if (tier.peoplePerTicket !== undefined && (!Number.isSafeInteger(tier.peoplePerTicket) ||
+      tier.peoplePerTicket < 1 || tier.peoplePerTicket > tier.maxQuantity ||
+      (tier.peoplePerTicket > 1 && (!['GROUP', 'CUSTOM'].includes(tier.type) || tier.groupMinSize)))) {
+    return 'People per ticket must fit capacity and is only available for Group or Custom tickets without a group minimum';
+  }
   if (!Number.isSafeInteger(tier.minPerOrder) || tier.minPerOrder < 1 ||
       !Number.isSafeInteger(tier.maxPerOrder) || tier.maxPerOrder < tier.minPerOrder) return 'Invalid per-order limits';
   if (tier.groupMinSize !== undefined && (!Number.isSafeInteger(tier.groupMinSize) || tier.groupMinSize < 1 || tier.groupMinSize > tier.maxPerOrder)) return 'Invalid minimum group size';

@@ -64,8 +64,8 @@ export default function NewManualBookingPage() {
           <legend className="text-sm font-medium text-bb-text mb-1">Ticket types</legend>
           {tiers.map((tier) => (
             <label key={tier.id} className="flex flex-wrap items-center justify-between gap-3 text-sm text-bb-text">
-              <span>{tier.name} — {tier.priceAmountMinor === 0 ? 'Free' : formatMoney(tier.priceAmountMinor, tier.currency)}</span>
-              <input aria-label={`${tier.name} quantity`} type="number" min={0} max={tier.maxQuantity - tier.quantitySold - tier.quantityReserved} value={quantities[tier.id] || 0} onChange={(e) => setQuantities((current) => ({ ...current, [tier.id]: Number(e.target.value) }))} className="w-20 rounded-lg border border-bb-border px-3 py-2 text-sm" />
+              <span>{tier.name} — {tier.priceAmountMinor === 0 ? 'Free' : formatMoney(tier.priceAmountMinor, tier.currency)}{tier.peoplePerTicket > 1 && ` per pack of ${tier.peoplePerTicket}`}</span>
+              <input aria-label={`${tier.name} quantity`} type="number" min={0} max={Math.floor((tier.maxQuantity - tier.quantitySold - tier.quantityReserved) / (tier.peoplePerTicket ?? 1))} value={quantities[tier.id] || 0} onChange={(e) => setQuantities((current) => ({ ...current, [tier.id]: Number(e.target.value) }))} className="w-20 rounded-lg border border-bb-border px-3 py-2 text-sm" />
             </label>
           ))}
         </fieldset>

@@ -130,6 +130,7 @@ export interface TicketTierEntity {
   minPerOrder: number;
   maxPerOrder: number;
   groupMinSize?: number;
+  peoplePerTicket?: number;
 
   visible: boolean;
   active: boolean;
@@ -178,6 +179,8 @@ export interface TicketSelection {
 }
 
 export interface BookingLineItem extends TicketSelection {
+  peoplePerTicket?: number;
+  selectedTierId?: string;
   ticketTierName: string;
   unitPriceAmountMinor: number;
   subtotalAmountMinor: number;
@@ -622,6 +625,7 @@ export interface EventServiceEnquiryEntity {
 
 // ── Pricing ──
 export interface PriceQuote {
+  termsAndConditions?: string;
   lineItems?: BookingLineItem[];
   quoteId: string;
   eventId: string;

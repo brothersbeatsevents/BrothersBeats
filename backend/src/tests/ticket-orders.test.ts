@@ -258,6 +258,57 @@ test('unavailable, hidden, foreign, and different-currency types invalidate the 
   }
 });
 
+test('one family pack charges once, consumes four admissions and issues four unique QR codes', async () => {
+  Object.assign(group, { groupMinSize: undefined, minPerOrder: 1, peoplePerTicket: 4, maxQuantity: 7 });
+  event.termsAndConditions = 'Under 16s must attend with an adult.';
+  const data = { eventId: event.id, ticketTierId: group.id, quantity: 1 };
+  const preview = await request('/pricing/quote', data);
+  assert.equal(preview.body.data.termsAndConditions, event.termsAndConditions);
+  assert.equal(preview.body.data.quantity, 4);
+  assert.equal(preview.body.data.lineItems[0].quantity, 1);
+  assert.equal(preview.body.data.lineItems[0].admissionCount, 4);
+  assert.equal(preview.body.data.lineItems[0].unitPriceAmountMinor, 1500);
+  assert.equal((await request('/pricing/quote', { ...data, quantity: 2 })).status, 409);
+  event.capacity = 3;
+  assert.equal((await request('/pricing/quote', data)).status, 409);
+  event.capacity = 10;
+  const result = await request('/checkout/session', { ...data, ...buyer });
+  assert.equal(result.status, 200);
+  assert.deepEqual(stripeLines.map((line) => [line.quantity, line.price_data?.unit_amount]), [[1, 1500]]);
+  assert.equal(group.quantityReserved, 4);
+  const booking = (await db.findBy<BookingEntity>('bookings', 'bookingReference', result.body.data.bookingReference))!;
+  await webhook('checkout.session.completed', { metadata: { bookingId: booking.id }, payment_intent: 'pi_family' });
+  assert.equal(group.quantitySold, 4);
+  assert.equal(event.totalTicketsSold, 4);
+  const tickets = await db.filterBy('tickets', 'bookingId', booking.id);
+  assert.equal(tickets.length, 4);
+  assert.equal(new Set(tickets.map((ticket) => ticket.qrCodeImageS3Key).filter(Boolean)).size, 4);
+});
+
+test('manual pack bookings and refunds use people for counts and packs for payment', async () => {
+  Object.assign(group, { groupMinSize: undefined, minPerOrder: 1, peoplePerTicket: 4 });
+  const result = await request('/admin/bookings', { eventId: event.id, ticketTierId: group.id,
+    quantity: 2, ...buyer, paymentMethod: 'CASH' }, true);
+  assert.equal(result.status, 201);
+  assert.equal(group.quantitySold, 8);
+  assert.equal(event.totalTicketsSold, 8);
+  assert.equal(result.body.data.totalAmountMinor, 3000);
+  const refund = await request('/admin/refunds', { bookingId: result.body.data.id, amountMinor: 3000, reason: 'Cancelled visit' }, true);
+  assert.equal(refund.status, 201);
+  assert.equal(group.quantitySold, 0);
+  assert.equal(event.totalTicketsSold, 0);
+});
+
+test('Early Bird is available even when Standard has no remaining inventory', async () => {
+  standard.quantitySold = standard.maxQuantity;
+  await db.put('ticketTiers', { ...standard, id: 'early', type: 'EARLY_BIRD', quantitySold: 1, maxQuantity: 3, priceAmountMinor: 1000 });
+  const details = await request(`/events/${event.slug}`);
+  assert.equal(details.body.data.ticketTiers.find((tier: TicketTierEntity) => tier.id === standard.id).available, 2);
+  const quote = await quoteTicketOrder(event, [{ ticketTierId: standard.id, quantity: 2 }]);
+  assert.equal(quote.totalAmountMinor, 2000);
+  assert.equal(quote.lineItems?.[0].ticketTierId, 'early');
+});
+
 test('Early Bird price is identical at preview and checkout and applies only to Standard', async () => {
   await db.put('ticketTiers', { ...standard, id: 'early', type: 'EARLY_BIRD', maxQuantity: 2, priceAmountMinor: 1000 });
   const items = [{ ticketTierId: standard.id, quantity: 3 }, { ticketTierId: child.id, quantity: 1 }];
@@ -269,6 +320,16 @@ test('Early Bird price is identical at preview and checkout and applies only to 
   const booking = await db.findBy<BookingEntity>('bookings', 'bookingReference', result.body.data.bookingReference);
   assert.equal(booking?.totalAmountMinor, quote.totalAmountMinor);
   assert.deepEqual(stripeLines.map((line) => [line.quantity, line.price_data?.unit_amount]), [[2, 1000], [1, 2000], [1, 0]]);
+  const early = (await db.get<TicketTierEntity>('ticketTiers', 'early'))!;
+  assert.equal(early.quantityReserved, 2);
+  assert.equal(standard.quantityReserved, 1);
+  assert.equal((await quoteTicketOrder(event, items)).earlyBirdQuantity, 0);
+  await webhook('checkout.session.completed', { metadata: { bookingId: booking!.id }, payment_intent: 'pi_early' });
+  assert.equal(early.quantitySold, 2);
+  assert.equal(standard.quantitySold, 1);
+  assert.equal(event.totalTicketsSold, 4);
+  const report = await request(`/admin/reports/sales?eventId=${event.id}`, undefined, true);
+  assert.deepEqual(report.body.data.byTicketTier.map((line: any) => [line.quantity, line.grossMinor]), [[2, 2000], [1, 2000], [1, 0]]);
 });
 
 test('a later tier reservation failure releases all earlier reservations', async () => {

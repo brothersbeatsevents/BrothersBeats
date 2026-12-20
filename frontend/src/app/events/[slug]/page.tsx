@@ -6,6 +6,7 @@ import { pageMetadata, truncate } from '@/lib/seo';
 import { formatEventDate } from '@/lib/format';
 import { eventJsonLd, breadcrumbJsonLd, JsonLd } from '@/lib/json-ld';
 import EventHero from '@/components/ui/EventHero';
+import EventTerms from '@/components/ui/EventTerms';
 import EventDetailTiers from './EventDetailTiers';
 import SponsorGrid from '@/components/ui/SponsorGrid';
 
@@ -77,6 +78,7 @@ export default async function EventDetailPage({ params }: Props) {
               <p className="text-sm text-bb-text-secondary whitespace-pre-line">{event.refundPolicy}</p>
             </div>
           )}
+          <EventTerms terms={event.termsAndConditions} />
           {event.sponsors?.length > 0 && (
             <div>
               <h2 className="font-display font-bold text-lg text-bb-text mb-3">Event sponsors</h2>
