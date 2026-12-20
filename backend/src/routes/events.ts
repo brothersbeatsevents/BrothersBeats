@@ -8,6 +8,7 @@ import { Router, Response } from 'express';
 import { db } from '../store';
 import { EventEntity, TicketTierEntity, SponsorEntity } from '../types';
 import { toPublicSponsor } from '../services/sponsor-validation';
+import { activeEarlyBird, remaining } from '../services/ticket-pricing';
 
 const router = Router();
 
@@ -107,15 +108,16 @@ router.get('/:slug', async (req, res: Response): Promise<void> => {
 
   const { available, badge } = availability(event);
 
-  const tiers = (
-    await db.filterBy<TicketTierEntity>('ticketTiers', 'eventId', event.id)
-  )
+  const allTiers = await db.filterBy<TicketTierEntity>('ticketTiers', 'eventId', event.id);
+  const tiers = allTiers
     // Early Bird is never sold directly — its discount is blended automatically
     // into STANDARD ticket pricing (see services/ticket-pricing.ts).
     .filter((t) => t.visible && t.type !== 'EARLY_BIRD')
     .sort((a, b) => a.sortOrder - b.sortOrder)
     .map((t) => {
       const now = Date.now();
+      const early = t.type === 'STANDARD' ? activeEarlyBird(allTiers, t.currency, now) : undefined;
+      const stock = remaining(t) + (early ? remaining(early) : 0);
       const onSale =
         t.active &&
         new Date(t.salesStartAt).getTime() <= now &&
@@ -127,7 +129,8 @@ router.get('/:slug', async (req, res: Response): Promise<void> => {
         description: t.description,
         priceAmountMinor: t.priceAmountMinor,
         currency: t.currency,
-        available: Math.max(0, Math.min(available, t.maxQuantity - t.quantitySold - t.quantityReserved)),
+        available: Math.floor(Math.min(available, stock) / (t.peoplePerTicket ?? 1)),
+        peoplePerTicket: t.peoplePerTicket,
         minPerOrder: t.minPerOrder,
         maxPerOrder: t.maxPerOrder,
         groupMinSize: t.groupMinSize,

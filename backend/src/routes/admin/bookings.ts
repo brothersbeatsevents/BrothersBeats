@@ -10,6 +10,7 @@ import { auditLog } from '../../middleware/audit';
 import { BookingEntity, EventEntity, TicketTierEntity, TicketEntity, BookingAttendee, BookingLineItem } from '../../types';
 import { reserveOrderInventory, confirmBookingInventory, releaseBookingInventory, restoreBookingInventory, InventoryError } from '../../services/inventory';
 import { bookingSelections, parseTicketSelections, TicketOrderError } from '../../services/ticket-order';
+import { priceLine } from '../../services/ticket-pricing';
 import { generateTicketNumber, generateAndStoreQrCode, generateAndStoreTicketPdf } from '../../services/tickets';
 import { sendBookingConfirmation, sendTicketDelivery } from '../../services/email';
 import { isValidOptionalPhone, PHONE_ERROR } from '../../services/phone-validation';
@@ -124,9 +125,7 @@ router.post('/', async (req: AuthRequest, res: Response): Promise<void> => {
       if (currency && currency !== tier.currency) throw new TicketOrderError('Ticket types must use the same currency');
       currency = tier.currency;
       const price = paymentMethod === 'COMPLIMENTARY' ? 0 : tier.priceAmountMinor;
-      lineItems.push({ ...item, ticketTierName: tier.name, unitPriceAmountMinor: price,
-        subtotalAmountMinor: price * item.quantity, earlyBirdQuantity: 0, earlyBirdUnitPriceAmountMinor: 0,
-        standardQuantity: item.quantity, standardUnitPriceAmountMinor: price });
+      lineItems.push(priceLine(tier, item.quantity, price));
     }
     await reserveOrderInventory(eventId, lineItems);
   } catch (err) {

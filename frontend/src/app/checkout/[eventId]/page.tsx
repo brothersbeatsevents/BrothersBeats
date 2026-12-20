@@ -137,6 +137,7 @@ function CheckoutPageContent() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 lg:gap-8">
         <div className="order-2 lg:order-1">
           <CheckoutForm eventId={params.eventId} items={items} free={quote.totalAmountMinor === 0}
+            termsAndConditions={quote.termsAndConditions}
             discountCode={quote.discountCode}
             onSubmittingChange={setSubmitting}
             disabled={updatingDiscount || (hasDiscountCode && !quote.discountCode)} />

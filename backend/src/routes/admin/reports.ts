@@ -3,7 +3,6 @@
 // ──────────────────────────────────────────
 
 import { Router, Response } from 'express';
-import { bookingSelections } from '../../services/ticket-order';
 import { db } from '../../store';
 import { AuthRequest, authenticate, requireAdmin } from '../../middleware/auth';
 import { EventEntity, BookingEntity, TicketEntity, SubscriberEntity } from '../../types';
@@ -66,12 +65,15 @@ router.get('/sales', async (req: AuthRequest, res: Response): Promise<void> => {
   for (const b of confirmed) {
     let allocatedRefund = 0;
     let runningSubtotal = 0;
-    for (const item of bookingSelections(b)) {
-      const line = b.lineItems?.find((line) => line.ticketTierId === item.ticketTierId);
-      const subtotal = line ? line.totalAmountMinor ?? line.subtotalAmountMinor : b.totalAmountMinor;
+    const lines = b.lineItems?.length ? b.lineItems : [{
+      ticketTierId: b.ticketTierId, ticketTierName: b.ticketTierNameSnapshot,
+      quantity: b.quantity, totalAmountMinor: b.totalAmountMinor, subtotalAmountMinor: b.subtotalAmountMinor,
+    }];
+    for (const item of lines) {
+      const subtotal = item.totalAmountMinor ?? item.subtotalAmountMinor;
       runningSubtotal += subtotal;
       const refundToHere = b.totalAmountMinor ? Math.round(b.refundedAmountMinor * runningSubtotal / b.totalAmountMinor) : 0;
-      const entry = byTier.get(item.ticketTierId) || { name: line?.ticketTierName ?? b.ticketTierNameSnapshot, quantity: 0, grossMinor: 0 };
+      const entry = byTier.get(item.ticketTierId) || { name: item.ticketTierName, quantity: 0, grossMinor: 0 };
       entry.quantity += item.quantity;
       entry.grossMinor += subtotal - (refundToHere - allocatedRefund);
       allocatedRefund = refundToHere;

@@ -21,6 +21,7 @@ export default function NewEventPage() {
     endDateTime: '',
     capacity: 100,
     perOrderLimit: 10,
+    termsAndConditions: '',
   });
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -108,6 +109,11 @@ export default function NewEventPage() {
             <input required type="number" min={1} value={form.perOrderLimit} onChange={(e) => set('perOrderLimit', Number(e.target.value))} className="w-full rounded-lg border border-bb-border px-4 py-2.5 text-sm" />
           </div>
         </div>
+        <label className="block text-sm font-medium text-bb-text">
+          Event terms and conditions (optional)
+          <textarea rows={3} value={form.termsAndConditions} onChange={(e) => set('termsAndConditions', e.target.value)}
+            className="mt-1 w-full rounded-lg border border-bb-border px-4 py-2.5 text-sm" />
+        </label>
         {error && <p className="text-sm text-bb-red">{error}</p>}
         <button type="submit" disabled={saving} className="bg-bb-gold hover:bg-bb-gold-dark disabled:opacity-60 text-bb-ink font-semibold px-6 py-2.5 rounded-full transition-colors">
           {saving ? 'Creating…' : 'Create draft event'}

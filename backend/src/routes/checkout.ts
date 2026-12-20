@@ -72,7 +72,7 @@ router.post('/session', optionalAuth, async (req: AuthRequest, res: Response): P
     const items = parseTicketSelections(req.body);
     // Price before reserving: the current order must not consume its own Early Bird allowance.
     quote = await quoteTicketOrder(refreshedEvent, items, req.body.discountCode);
-    await reserveOrderInventory(eventId, items);
+    await reserveOrderInventory(eventId, quote.lineItems!);
   } catch (err) {
     if (err instanceof TicketOrderError || err instanceof DiscountCodeError || err instanceof InventoryError) {
       res.status(err instanceof InventoryError ? 409 : err.status).json({ success: false, error: err.message });
@@ -151,7 +151,7 @@ router.post('/session', optionalAuth, async (req: AuthRequest, res: Response): P
       checkoutUrl = await createBookingTicketUrl(booking.id, event.startDateTime);
     } else {
       const lineItems = quote.lineItems!.flatMap((item) => [
-        ...(item.earlyBirdQuantity > 0 ? [{ name: `${item.ticketTierName} (Early Bird)`, unitAmountMinor: item.discountedEarlyBirdUnitPriceAmountMinor ?? item.earlyBirdUnitPriceAmountMinor, quantity: item.earlyBirdQuantity }] : []),
+        ...(item.earlyBirdQuantity > 0 ? [{ name: item.ticketTierName, unitAmountMinor: item.discountedEarlyBirdUnitPriceAmountMinor ?? item.earlyBirdUnitPriceAmountMinor, quantity: item.earlyBirdQuantity }] : []),
         ...(item.standardQuantity > 0 ? [{ name: item.ticketTierName, unitAmountMinor: item.discountedStandardUnitPriceAmountMinor ?? item.standardUnitPriceAmountMinor, quantity: item.standardQuantity }] : []),
       ]);
       const session = await createCheckoutSession({

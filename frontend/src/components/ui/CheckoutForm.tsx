@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { useState } from 'react';
 import { createCheckoutSession, TicketSelection } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
+import EventTerms from './EventTerms';
 import { isValidOptionalPhone, phoneInputProps, PHONE_ERROR } from '@/lib/phone';
 
 const checkoutSchema = z.object({
@@ -22,6 +23,7 @@ type CheckoutFormValues = z.infer<typeof checkoutSchema>;
 
 export default function CheckoutForm({
   eventId,
+  termsAndConditions,
   items,
   free,
   discountCode,
@@ -29,6 +31,7 @@ export default function CheckoutForm({
   onSubmittingChange,
 }: {
   eventId: string;
+  termsAndConditions?: string;
   items: TicketSelection[];
   free: boolean;
   discountCode?: string;
@@ -107,10 +110,12 @@ export default function CheckoutForm({
         />
         {errors.buyerPhone && <p className="text-xs text-bb-red mt-1">{errors.buyerPhone.message}</p>}
       </div>
+      <EventTerms terms={termsAndConditions} />
       <label className="flex items-start gap-2 text-sm text-bb-text-secondary">
         <input type="checkbox" {...register('acceptedTerms')} className="mt-0.5" />
         <span>
           I agree to the{' '}
+          {termsAndConditions?.trim() && 'event terms and conditions, '}
           <a href="/terms" target="_blank" className="text-bb-gold underline">
             terms of service
           </a>{' '}

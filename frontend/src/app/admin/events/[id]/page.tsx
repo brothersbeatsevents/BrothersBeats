@@ -85,10 +85,10 @@ export default function AdminEventDetailPage() {
   const [error, setError] = useState('');
   const [showAddTier, setShowAddTier] = useState(false);
   const [tierForm, setTierForm] = useState({
-    name: '', description: '', priceEuros: '0.00', maxQuantity: 50, salesStartAt: '', salesEndAt: '', type: 'STANDARD',
+    name: '', description: '', priceEuros: '0.00', maxQuantity: 50, salesStartAt: '', salesEndAt: '', type: 'STANDARD', peoplePerTicket: 1,
   });
   const [editingTierId, setEditingTierId] = useState<string | null>(null);
-  const [editTierForm, setEditTierForm] = useState({ name: '', description: '', priceEuros: '0.00', maxQuantity: 0, salesStartAt: '', salesEndAt: '' });
+  const [editTierForm, setEditTierForm] = useState({ name: '', description: '', priceEuros: '0.00', maxQuantity: 0, salesStartAt: '', salesEndAt: '', peoplePerTicket: 1 });
   const [uploadingImage, setUploadingImage] = useState(false);
   const [form, setForm] = useState<ReturnType<typeof toDetailsForm> | null>(null);
   const [savingDetails, setSavingDetails] = useState(false);
@@ -214,6 +214,7 @@ export default function AdminEventDetailPage() {
           name: tierForm.name,
           description: tierForm.description,
           type: tierForm.type,
+          peoplePerTicket: ['GROUP', 'CUSTOM'].includes(tierForm.type) ? tierForm.peoplePerTicket : undefined,
           priceAmountMinor: Math.round(Number(tierForm.priceEuros) * 100),
           maxQuantity: Number(tierForm.maxQuantity),
           salesStartAt: new Date(tierForm.salesStartAt).toISOString(),
@@ -222,7 +223,7 @@ export default function AdminEventDetailPage() {
         token,
       );
       setShowAddTier(false);
-      setTierForm({ name: '', description: '', priceEuros: '0.00', maxQuantity: 50, salesStartAt: '', salesEndAt: '', type: 'STANDARD' });
+      setTierForm({ name: '', description: '', priceEuros: '0.00', maxQuantity: 50, salesStartAt: '', salesEndAt: '', type: 'STANDARD', peoplePerTicket: 1 });
       load();
     } catch (err: any) {
       setError(err.message || 'Failed to add ticket type.');
@@ -231,7 +232,7 @@ export default function AdminEventDetailPage() {
 
   function startEditTier(tier: any) {
     setEditingTierId(tier.id);
-    setEditTierForm({ name: tier.name, description: tier.description || '', priceEuros: (tier.priceAmountMinor / 100).toFixed(2), maxQuantity: tier.maxQuantity, salesStartAt: toLocalInput(tier.salesStartAt), salesEndAt: toLocalInput(tier.salesEndAt) });
+    setEditTierForm({ name: tier.name, description: tier.description || '', priceEuros: (tier.priceAmountMinor / 100).toFixed(2), maxQuantity: tier.maxQuantity, salesStartAt: toLocalInput(tier.salesStartAt), salesEndAt: toLocalInput(tier.salesEndAt), peoplePerTicket: tier.peoplePerTicket ?? 1 });
   }
 
   async function handleSaveTier(tierId: string) {
@@ -247,6 +248,7 @@ export default function AdminEventDetailPage() {
           salesEndAt: new Date(editTierForm.salesEndAt).toISOString(),
           priceAmountMinor: Math.round(Number(editTierForm.priceEuros) * 100),
           maxQuantity: Number(editTierForm.maxQuantity),
+          peoplePerTicket: editTierForm.peoplePerTicket,
         },
         token,
       );
@@ -474,7 +476,7 @@ export default function AdminEventDetailPage() {
               <select value={tierForm.type} onChange={(e) => setTierForm((f) => ({ ...f, type: e.target.value, ...(e.target.value === 'CHILD' ? { name: 'Child 0–12 yrs', priceEuros: '0.00' } : {}) }))} className="w-full rounded-lg border border-bb-border px-3 py-2 text-sm">
                 <option value="STANDARD">Standard</option>
                 <option value="EARLY_BIRD">Early Bird</option>
-                <option value="GROUP">Group</option>
+                <option value="GROUP">Group / Family</option>
                 <option value="CHILD">Child</option>
                 <option value="VIP">VIP</option>
                 <option value="COMPLIMENTARY">Complimentary</option>
@@ -484,10 +486,18 @@ export default function AdminEventDetailPage() {
               {tierForm.type === 'EARLY_BIRD' && (
                 <p className="text-xs text-bb-text-muted mt-1">
                   Early Bird isn&apos;t shown as a selectable option — its price is applied automatically to the
-                  first Standard tickets sold, up to this capacity.
+                  first Standard selections. Only tickets beyond this capacity count against Standard.
                 </p>
               )}
             </div>
+            {['GROUP', 'CUSTOM'].includes(tierForm.type) && (
+              <label className="sm:col-span-2 text-sm">
+                People per ticket
+                <input required type="number" min={1} max={tierForm.maxQuantity} value={tierForm.peoplePerTicket}
+                  onChange={(e) => setTierForm((f) => ({ ...f, peoplePerTicket: Number(e.target.value) }))} className={INPUT_CLASS} />
+                Enter the full pack price and capacity in people. Each person gets a QR code.
+              </label>
+            )}
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-bb-text-secondary mb-1">Description / age guidance</label>
               <input value={tierForm.description} onChange={(e) => setTierForm((f) => ({ ...f, description: e.target.value }))} className="w-full rounded-lg border border-bb-border px-3 py-2 text-sm" />
@@ -497,7 +507,7 @@ export default function AdminEventDetailPage() {
               <input required type="number" min={0} step="0.01" placeholder="10.00" value={tierForm.priceEuros} onChange={(e) => setTierForm((f) => ({ ...f, priceEuros: e.target.value }))} className="w-full rounded-lg border border-bb-border px-3 py-2 text-sm" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-bb-text-secondary mb-1">Capacity (tickets available)</label>
+              <label className="block text-xs font-medium text-bb-text-secondary mb-1">Capacity (people)</label>
               <input required type="number" min={1} placeholder="50" value={tierForm.maxQuantity} onChange={(e) => setTierForm((f) => ({ ...f, maxQuantity: Number(e.target.value) }))} className="w-full rounded-lg border border-bb-border px-3 py-2 text-sm" />
             </div>
             <div>
@@ -546,8 +556,15 @@ export default function AdminEventDetailPage() {
                       className="w-full rounded-lg border border-bb-border px-3 py-2 text-sm"
                     />
                   </div>
+                  {['GROUP', 'CUSTOM'].includes(tier.type) && !tier.groupMinSize && (
+                    <label className="text-sm">
+                      People per ticket (price is per pack)
+                      <input required type="number" min={1} max={editTierForm.maxQuantity} value={editTierForm.peoplePerTicket}
+                        onChange={(e) => setEditTierForm((f) => ({ ...f, peoplePerTicket: Number(e.target.value) }))} className={INPUT_CLASS} />
+                    </label>
+                  )}
                   <div>
-                    <label className="block text-xs font-medium text-bb-text-secondary mb-1">Capacity (tickets available)</label>
+                    <label className="block text-xs font-medium text-bb-text-secondary mb-1">Capacity (people)</label>
                     <input
                       type="number"
                       min={Math.max(1, tier.quantitySold + tier.quantityReserved)}
@@ -570,7 +587,7 @@ export default function AdminEventDetailPage() {
                   <div>
                     <p className="font-semibold text-bb-text text-sm">{tier.name}</p>
                     <p className="text-xs text-bb-text-secondary">
-                      {tier.priceAmountMinor === 0 ? 'Free' : formatMoney(tier.priceAmountMinor, tier.currency)} · {tier.quantitySold}/{tier.maxQuantity} booked · {tier.quantityReserved} reserved
+                      {tier.priceAmountMinor === 0 ? 'Free' : formatMoney(tier.priceAmountMinor, tier.currency)}{tier.peoplePerTicket > 1 && ` per pack of ${tier.peoplePerTicket}`} · {tier.quantitySold}/{tier.maxQuantity} booked · {tier.quantityReserved} reserved
                     </p>
                   </div>
                   <div className="flex items-center gap-2">

@@ -15,7 +15,12 @@ router.post('/quote', async (req: AuthRequest, res: Response): Promise<void> => 
       res.status(404).json({ success: false, error: 'Event not found' });
       return;
     }
-    res.json({ success: true, data: await quoteTicketOrder(event, items, req.body.discountCode) });
+    const quote = await quoteTicketOrder(event, items, req.body.discountCode);
+    // Public price summaries multiply line quantity by unit price. Booking inventory uses admissions.
+    const lineItems = quote.lineItems?.map((line) => (line.peoplePerTicket ?? 1) > 1
+      ? { ...line, quantity: line.standardQuantity, admissionCount: line.quantity }
+      : line);
+    res.json({ success: true, data: { ...quote, lineItems } });
   } catch (err) {
     if (!(err instanceof TicketOrderError) && !(err instanceof DiscountCodeError)) throw err;
     res.status(err.status).json({ success: false, error: err.message });
